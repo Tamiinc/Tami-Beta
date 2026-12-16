@@ -1,0 +1,174 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isConversationParticipant(conversationId) {
+      return isAuthenticated()
+        && firestore.exists(/databases/(default)/documents/conversations/$(conversationId))
+        && request.auth.uid in firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data.participantIds
+        && (
+          !('bannedUsers' in firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data)
+          || !(request.auth.uid in firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data.bannedUsers)
+        );
+    }
+
+    function isCommunityMemberOrOwner(communityId) {
+      return isAuthenticated()
+        && firestore.exists(/databases/(default)/documents/communities/$(communityId))
+        && (
+          firestore.get(/databases/(default)/documents/communities/$(communityId)).data.ownerId == request.auth.uid
+          || request.auth.uid in firestore.get(/databases/(default)/documents/communities/$(communityId)).data.memberIds
+        );
+    }
+
+    // Enforce positive size up to 1 GB at Storage Rules layer
+    function isUnder1GB() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 1024 * 1024 * 1024;
+    }
+
+    function isImageUnder20MB() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 20 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/.*')
+        && !request.resource.contentType.matches('.*svg.*');
+    }
+
+    function isSafeChatUploadContentType() {
+      return request.resource != null
+        && request.resource.contentType != null
+        && !request.resource.contentType.matches('.*(javascript|ecmascript|html|xhtml|svg|x-msdownload|x-msdos-program|x-sh|x-shellscript|x-executable|x-dosexec).*')
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType.matches('video/.*')
+          || request.resource.contentType.matches('audio/.*')
+          || request.resource.contentType in [
+            'text/plain',
+            'text/markdown',
+            'text/x-markdown',
+            'text/x-web-markdown',
+            'application/x-markdown',
+            'text/csv',
+            'application/csv',
+            'application/pdf',
+            'application/json',
+            'application/msword',
+            'application/vnd.ms-excel',
+            'application/vnd.ms-powerpoint',
+            'application/zip',
+            'application/x-zip-compressed',
+            'application/x-rar-compressed',
+            'application/vnd.rar',
+            'application/x-7z-compressed',
+            'application/octet-stream'
+          ]
+          || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument\\..*')
+        );
+    }
+
+    function isConversationAdmin(conversationId) {
+      return isConversationParticipant(conversationId)
+        && (
+          firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data.get('createdBy', '') == request.auth.uid
+          || (
+            'roles' in firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data
+            && firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data.roles.get(request.auth.uid, 'member') in ['owner', 'admin', 'creator', 'manager']
+          )
+        );
+    }
+
+    // Chat attachments: strictly scoped to sender ownership + conversation membership for upload, participants for read, owner/admin for delete
+    match /chat_attachments/{conversationId}/{senderId}/{fileName} {
+      allow read: if isAuthenticated() && (
+        isOwner(senderId)
+        || isConversationParticipant(conversationId)
+      );
+      allow create, update: if isOwner(senderId)
+                            && isConversationParticipant(conversationId)
+                            && isUnder1GB()
+                            && isSafeChatUploadContentType();
+      allow delete: if isOwner(senderId)
+                    || isConversationAdmin(conversationId);
+    }
+
+    // Chat conversation wallpapers: strictly private per-user folder (up to 20 MB image)
+    match /chat_wallpapers/{conversationId}/{userId}/{fileName} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isImageUnder20MB();
+      allow delete: if isOwner(userId);
+    }
+
+    // User avatars and profile covers
+    match /profile_media/{userId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOwner(userId) && isImageUnder20MB();
+      allow delete: if isOwner(userId);
+    }
+
+    // Social News feed post & journal images, videos & safe documents (up to 1 GB, excluding SVG/executables)
+    match /post_media/{userId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOwner(userId)
+                            && isUnder1GB()
+                            && isSafeChatUploadContentType();
+      allow delete: if isOwner(userId);
+    }
+
+    // Short Videos (Reels) scoped strictly to owner UID
+    match /short_videos/{userId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOwner(userId)
+                            && isUnder1GB()
+                            && request.resource.contentType != null
+                            && request.resource.contentType.matches('video/.*');
+      allow delete: if isOwner(userId);
+    }
+
+    // Business Verification Evidence Documents (PDF or non-SVG image <= 15 MB, owner + admin read)
+    match /verification_docs/{userId}/{allPaths=**} {
+      allow read: if isOwner(userId)
+                  || (isAuthenticated()
+                      && ('email' in request.auth.token)
+                      && request.auth.token.email in ['quochiep756@gmail.com', 'tami.inc.os@gmail.com']
+                      && request.auth.token.email_verified == true);
+      allow create, update: if isOwner(userId)
+                            && request.resource != null
+                            && request.resource.size > 0
+                            && request.resource.size <= 15 * 1024 * 1024
+                            && request.resource.contentType != null
+                            && !request.resource.contentType.matches('.*svg.*')
+                            && (request.resource.contentType == 'application/pdf'
+                                || request.resource.contentType.matches('image/.*'));
+      allow delete: if isOwner(userId);
+    }
+
+    // Group avatars & covers (<= 20 MB image, conversation participants)
+    match /group_media/{conversationId}/{allPaths=**} {
+      allow read: if isConversationParticipant(conversationId);
+      allow create, update: if isConversationParticipant(conversationId) && isImageUnder20MB();
+      allow delete: if isConversationParticipant(conversationId);
+    }
+
+    // Community covers & media (<= 20 MB non-SVG image, community members/owner)
+    match /community_media/{communityId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow create, update: if isCommunityMemberOrOwner(communityId) && isImageUnder20MB();
+      allow delete: if isCommunityMemberOrOwner(communityId);
+    }
+
+    // Default deny for any other Storage paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

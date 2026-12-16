@@ -1,0 +1,51 @@
+[
+  {
+    "origin": [
+      "https://tami-chat.vercel.app",
+      "https://tami-chat.firebaseapp.com",
+      "https://tami-chat.web.app",
+      "https://ais-dev-5owwpbhzcfsmedekge3t2b-824917069789.asia-southeast1.run.app",
+      "https://ais-pre-5owwpbhzcfsmedekge3t2b-824917069789.asia-southeast1.run.app",
+      "http://localhost:3000",
+      "http://127.0.0.1:3000"
+    ],
+    "method": [
+      "GET",
+      "HEAD",
+      "PUT",
+      "POST",
+      "DELETE",
+      "OPTIONS"
+    ],
+    "responseHeader": [
+      "Origin",
+      "Authorization",
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "Content-Disposition",
+      "Cache-Control",
+      "Range",
+      "ETag",
+      "Accept-Ranges",
+      "X-GUploader-UploadID",
+      "X-Goog-AuthUser",
+      "X-Goog-Upload-URL",
+      "X-Goog-Upload-Status",
+      "X-Goog-Upload-Command",
+      "X-Goog-Upload-Offset",
+      "X-Goog-Upload-Protocol",
+      "X-Goog-Upload-Header-Content-Length",
+      "X-Goog-Upload-Header-Content-Type",
+      "X-Goog-Upload-Chunk-Granularity",
+      "X-Goog-Upload-Control-URL",
+      "X-Goog-Upload-Size-Received",
+      "X-Goog-Resumable",
+      "X-Firebase-Storage-Version",
+      "X-Firebase-Storage-XSRF",
+      "X-Firebase-AppCheck",
+      "X-Firebase-GMPID"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

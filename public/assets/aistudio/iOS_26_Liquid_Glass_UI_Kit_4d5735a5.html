@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>iOS 26 Liquid Glass UI Kit</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      background-color: #f5f5f7;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+    }
+
+    #navCanvas {
+      width: 100%;
+      max-width: 480px;
+      height: auto;
+      aspect-ratio: 480 / 340;
+      border-radius: 28px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+      cursor: grab;
+      touch-action: none;
+      display: block;
+      background: #ffffff;
+    }
+
+    #navCanvas:active {
+      cursor: grabbing;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="navCanvas" width="960" height="680"></canvas>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('navCanvas');
+
+      const W = 480;
+      const H = 340;
+      const DPR = Math.min(window.devicePixelRatio || 1, 3);
+      canvas.width = Math.round(W * DPR);
+      canvas.height = Math.round(H * DPR);
+
+      const BAR = {
+        x: 20,
+        y: 236,
+        w: 338,
+        h: 76,
+        r: 38
+      };
+
+      const TABS = [
+        { id: 0, label: 'Llamadas', cx: BAR.x + 61, cy: 274 },
+        { id: 1, label: 'Contactos', cx: BAR.x + 169, cy: 274 },
+        { id: 2, label: 'Teclado', cx: BAR.x + 277, cy: 274 }
+      ];
+
+      const GLASS_BUTTONS = [
+        { id: 'back',   type: 'circle',  cx: 44,  cy: 48, rx: 22, ry: 22, label: '' },
+        { id: 'plus',   type: 'circle',  cx: 242, cy: 48, rx: 22, ry: 22, label: '' },
+        { id: 'filter', type: 'circle',  cx: 294, cy: 48, rx: 22, ry: 22, label: '' },
+        { id: 'more',   type: 'circle',  cx: 346, cy: 48, rx: 22, ry: 22, label: '' },
+        { id: 'select', type: 'capsule', cx: 416, cy: 48, rx: 42, ry: 22, label: 'Select' },
+        { id: 'search', type: 'circle',  cx: 410, cy: 274, rx: 38, ry: 38, label: '' }
+      ];
+
+      const btnStates = GLASS_BUTTONS.map((b) => ({
+        def: b,
+        x: b.cx,
+        y: b.cy,
+        targetX: b.cx,
+        targetY: b.cy,
+        vx: 0,
+        vy: 0,
+        rx: b.rx,
+        ry: b.ry,
+        morph: 0,
+        targetMorph: 0,
+        morphVel: 0,
+        isDragging: false,
+        toggled: false
+      }));
+
+      let activeBtnState = null;
+
+      const PHOTO_TILES = [
+        ['#34c759', '#0a84ff'],
+        ['#ff9f0a', '#ff375f'],
+        ['#5e5ce6', '#64d2ff'],
+        ['#ff453a', '#ffd60a'],
+        ['#30d158', '#00c7be'],
+        ['#bf5af2', '#ff2d55'],
+        ['#007aff', '#5ac8fa'],
+        ['#ff6b35', '#f7c59f'],
+        ['#2ec4b6', '#011627']
+      ];
+
+      const bgScroll = {
+        y: 0,
+        targetY: 0,
+        vy: 0,
+        isDragging: false,
+        lastPointerY: 0
+      };
+
+      const offBg = document.createElement('canvas');
+      const offBlack = document.createElement('canvas');
+      const offBlue = document.createElement('canvas');
+      offBg.width = offBlack.width = offBlue.width = canvas.width;
+      offBg.height = offBlack.height = offBlue.height = canvas.height;
+      const ctxBg = offBg.getContext('2d');
+      const ctxBlack = offBlack.getContext('2d');
+      const ctxBlue = offBlue.getContext('2d');
+
+      const pill = {
+        x: TABS[0].cx,
+        targetX: TABS[0].cx,
+        vx: 0,
+        baseW: 112,
+        baseH: 64,
+        w: 112,
+        h: 64,
+        glassMorph: 0,
+        targetGlass: 0,
+        glassVel: 0,
+        sinkOffset: 0,
+        targetSink: 0,
+        sinkVel: 0,
+        isDragging: false,
+        selectedIndex: 0,
+        barExpand: 0,
+        targetBarExpand: 0,
+        barExpandVel: 0
+      };
+
+      function roundedRectPath(c, x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h / 2);
+        c.beginPath();
+        c.moveTo(x + radius, y);
+        c.arcTo(x + w, y, x + w, y + h, radius);
+        c.arcTo(x + w, y + h, x, y + h, radius);
+        c.arcTo(x, y + h, x, y, radius);
+        c.arcTo(x, y, x + w, y, radius);
+        c.closePath();
+      }
+
+      function renderBackdropCanvas() {
+        const c = ctxBg;
+        c.save();
+        c.setTransform(DPR, 0, 0, DPR, 0, 0);
+        c.fillStyle = '#ffffff';
+        c.fillRect(0, 0, W, H);
+
+        const cols = 3;
+        const gap = 3;
+        const tileW = (W - gap * (cols - 1)) / cols;
+        const tileH = 126;
+
+        for (let r = -1; r < 5; r++) {
+          for (let col = 0; col < cols; col++) {
+            const idx = ((r + 3) * cols + col) % PHOTO_TILES.length;
+            const colors = PHOTO_TILES[idx];
+            const tx = col * (tileW + gap);
+            const ty = 12 + r * (tileH + gap) + bgScroll.y;
+
+            const grad = c.createLinearGradient(tx, ty, tx + tileW, ty + tileH);
+            grad.addColorStop(0, colors[0]);
+            grad.addColorStop(1, colors[1]);
+            c.fillStyle = grad;
+            c.fillRect(tx, ty, tileW, tileH);
+
+            c.fillStyle = 'rgba(255, 255, 255, 0.25)';
+            c.beginPath();
+            c.arc(tx + tileW * 0.35, ty + tileH * 0.42, 26, 0, Math.PI * 2);
+            c.fill();
+
+            c.fillStyle = 'rgba(0, 0, 0, 0.16)';
+            c.beginPath();
+            c.arc(tx + tileW * 0.72, ty + tileH * 0.68, 34, 0, Math.PI * 2);
+            c.fill();
+          }
+        }
+        c.restore();
+      }
+
+      function drawTabIcon(c, index, cx, cy, color) {
+        c.save();
+        c.fillStyle = color;
+        c.strokeStyle = color;
+
+        if (index === 0) {
+          c.beginPath();
+          c.arc(cx, cy - 11.5, 13.5, 0, Math.PI * 2);
+          c.fill();
+
+          c.strokeStyle = '#ffffff';
+          c.lineWidth = 2.3;
+          c.lineCap = 'round';
+          c.lineJoin = 'round';
+          c.beginPath();
+          c.moveTo(cx - 0.8, cy - 18);
+          c.lineTo(cx - 0.8, cy - 10.2);
+          c.lineTo(cx + 5.2, cy - 10.2);
+          c.stroke();
+
+          const bx = cx + 13.5;
+          const by = cy - 19.5;
+          c.fillStyle = '#ffffff';
+          c.beginPath();
+          c.arc(bx, by, 9.2, 0, Math.PI * 2);
+          c.fill();
+
+          c.fillStyle = '#FF3B30';
+          c.beginPath();
+          c.arc(bx, by, 7.8, 0, Math.PI * 2);
+          c.fill();
+
+          c.fillStyle = '#ffffff';
+          c.font = '700 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText('1', bx, by + 0.6);
+
+        } else if (index === 1) {
+          c.beginPath();
+          c.arc(cx, cy - 11.5, 13.5, 0, Math.PI * 2);
+          c.fill();
+
+          c.save();
+          c.beginPath();
+          c.arc(cx, cy - 11.5, 11.5, 0, Math.PI * 2);
+          c.clip();
+
+          c.fillStyle = '#ffffff';
+          c.beginPath();
+          c.arc(cx, cy - 14.5, 4.3, 0, Math.PI * 2);
+          c.fill();
+
+          c.beginPath();
+          c.arc(cx, cy - 2.6, 8.2, Math.PI, 0, false);
+          c.fill();
+          c.restore();
+
+        } else if (index === 2) {
+          const spacingX = 7.6;
+          const spacingY = 6.8;
+          const startY = cy - 18.2;
+          const dotR = 2.65;
+
+          for (let row = 0; row < 3; row++) {
+            for (let col = -1; col <= 1; col++) {
+              c.beginPath();
+              c.arc(cx + col * spacingX, startY + row * spacingY, dotR, 0, Math.PI * 2);
+              c.fill();
+            }
+          }
+        }
+        c.restore();
+      }
+
+      function drawButtonGlyph(c, state) {
+        const b = state.def;
+        const scale = 1 + state.morph * 0.06;
+        c.save();
+        c.translate(state.x, state.y);
+        c.scale(scale, scale);
+
+        const glyphColor = state.toggled ? '#007AFF' : '#1C1C1E';
+        c.strokeStyle = glyphColor;
+        c.fillStyle = glyphColor;
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+
+        if (b.id === 'back') {
+          c.lineWidth = 2.2;
+          c.beginPath();
+          c.moveTo(3, -6.5);
+          c.lineTo(-4, 0);
+          c.lineTo(3, 6.5);
+          c.stroke();
+        } else if (b.id === 'plus') {
+          c.lineWidth = 2.1;
+          c.beginPath();
+          c.moveTo(-7, 0);
+          c.lineTo(7, 0);
+          c.moveTo(0, -7);
+          c.lineTo(0, 7);
+          c.stroke();
+        } else if (b.id === 'filter') {
+          c.lineWidth = 2.0;
+          c.beginPath();
+          c.moveTo(-7.5, -4.5);
+          c.lineTo(7.5, -4.5);
+          c.moveTo(-4.8, 0);
+          c.lineTo(4.8, 0);
+          c.moveTo(-2.2, 4.5);
+          c.lineTo(2.2, 4.5);
+          c.stroke();
+        } else if (b.id === 'more') {
+          const r = 1.9;
+          c.beginPath();
+          c.arc(-6.5, 0, r, 0, Math.PI * 2);
+          c.arc(0, 0, r, 0, Math.PI * 2);
+          c.arc(6.5, 0, r, 0, Math.PI * 2);
+          c.fill();
+        } else if (b.id === 'select') {
+          c.font = '600 14px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(state.toggled ? 'Done' : b.label, 0, 0.5);
+        } else if (b.id === 'search') {
+          c.lineWidth = 2.15;
+          c.beginPath();
+          c.arc(-1.8, -1.8, 8.2, 0, Math.PI * 2);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(4.3, 4.3);
+          c.lineTo(10.0, 10.0);
+          c.stroke();
+        }
+
+        c.restore();
+      }
+
+      function renderIconLayers() {
+        renderBackdropCanvas();
+
+        const layers = [
+          { context: ctxBlack, color: '#1C1C1E', isBlue: false },
+          { context: ctxBlue, color: '#007AFF', isBlue: true }
+        ];
+
+        for (let i = 0; i < layers.length; i++) {
+          const { context, color, isBlue } = layers[i];
+          context.save();
+          context.setTransform(DPR, 0, 0, DPR, 0, 0);
+          context.clearRect(0, 0, W, H);
+
+          context.save();
+          context.shadowColor = 'rgba(255, 255, 255, 0.9)';
+          context.shadowBlur = 10;
+          context.fillStyle = '#1C1C1E';
+          context.font = '700 22px -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif';
+          context.textAlign = 'left';
+          context.textBaseline = 'middle';
+          context.fillText('Library', 78, 49);
+          context.restore();
+
+          const flatOpacity = Math.max(0, 1 - pill.glassMorph * 1.1);
+          if (flatOpacity > 0.01 && isBlue) {
+            const px = pill.x - pill.w / 2;
+            const py = BAR.y + (BAR.h - pill.h) / 2;
+            context.save();
+            context.globalAlpha = flatOpacity;
+
+            context.save();
+            context.shadowColor = 'rgba(0, 0, 0, 0.10)';
+            context.shadowBlur = 12;
+            context.shadowOffsetY = 2.5;
+            roundedRectPath(context, px, py, pill.w, pill.h, pill.h / 2);
+            context.fillStyle = 'rgba(255, 255, 255, 0.94)';
+            context.fill();
+            context.restore();
+
+            roundedRectPath(context, px, py, pill.w, pill.h, pill.h / 2);
+            context.lineWidth = 1.0;
+            context.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+            context.stroke();
+            context.restore();
+          }
+
+          for (let k = 0; k < btnStates.length; k++) {
+            drawButtonGlyph(context, btnStates[k]);
+          }
+
+          for (let t = 0; t < TABS.length; t++) {
+            const tab = TABS[t];
+            drawTabIcon(context, t, tab.cx, tab.cy, color);
+            context.fillStyle = color;
+            context.font = '600 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+            context.textAlign = 'center';
+            context.textBaseline = 'alphabetic';
+            context.fillText(tab.label, tab.cx, tab.cy + 16.5);
+          }
+
+          context.restore();
+        }
+      }
+
+      const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true });
+      let glProgram = null;
+      let texBg = null;
+      let texBlack = null;
+      let texBlue = null;
+      let uniforms = {};
+      let ctx2dFallback = null;
+
+      function initWebGL() {
+        if (!gl) return false;
+
+        const vsSource = `
+          attribute vec2 aPos;
+          varying vec2 vUv;
+          void main() {
+            vUv = aPos * 0.5 + 0.5;
+            vUv.y = 1.0 - vUv.y;
+            gl_Position = vec4(aPos, 0.0, 1.0);
+          }
+        `;
+
+        // Mobile-GPU-safe single-pass shader (only 1 frosted sample per pixel!)
+        const fsSource = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+          precision highp float;
+#else
+          precision mediump float;
+#endif
+          varying vec2 vUv;
+
+          uniform sampler2D uTexBg;
+          uniform sampler2D uTexBlack;
+          uniform sampler2D uTexBlue;
+          uniform vec2 uRes;
+
+          uniform vec2 uBarCenter;
+          uniform vec2 uBarHalfSize;
+
+          uniform vec2 uPillCenter;
+          uniform vec2 uPillHalfSize;
+          uniform float uMorph;
+
+          uniform vec4 uBtns[6];
+          uniform float uBtnMorphs[6];
+
+          float sdRoundedBox(vec2 p, vec2 b, float r) {
+            vec2 q = abs(p) - b + vec2(r);
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+          }
+
+          // Ultra-clean, zero-noise 5-tap smooth bilinear glass sample
+          vec3 sampleFrosted(vec2 px, float blurPx) {
+            vec2 b = vec2(blurPx) / uRes;
+            vec2 uv = clamp(px / uRes, 0.002, 0.998);
+            vec3 acc = texture2D(uTexBg, uv).rgb * 0.36;
+            acc += texture2D(uTexBg, clamp(uv + vec2( b.x,  b.y), 0.002, 0.998)).rgb * 0.16;
+            acc += texture2D(uTexBg, clamp(uv + vec2(-b.x,  b.y), 0.002, 0.998)).rgb * 0.16;
+            acc += texture2D(uTexBg, clamp(uv + vec2( b.x, -b.y), 0.002, 0.998)).rgb * 0.16;
+            acc += texture2D(uTexBg, clamp(uv + vec2(-b.x, -b.y), 0.002, 0.998)).rgb * 0.16;
+            return acc;
+          }
+
+          void main() {
+            vec2 px = vUv * uRes;
+            vec3 col = texture2D(uTexBg, vUv).rgb;
+
+            // Find closest glass surface (6 buttons + bottom bar) without doing texture lookups in the loop
+            float bestDist = 1000.0;
+            vec2 bestCenter = vec2(0.0);
+            vec2 bestHalf = vec2(1.0);
+            float bestMorph = 0.0;
+            float shadowMul = 1.0;
+
+            for (int i = 0; i < 6; i++) {
+              vec2 c = uBtns[i].xy;
+              vec2 h = uBtns[i].zw;
+              float r = min(h.x, h.y);
+              float d = sdRoundedBox(px - c, h, r);
+              if (d > 0.0) {
+                float sh = exp(-d / (7.0 + uBtnMorphs[i] * 3.0)) * (0.08 + uBtnMorphs[i] * 0.05);
+                shadowMul *= (1.0 - sh);
+              }
+              if (d < bestDist) {
+                bestDist = d;
+                bestCenter = c;
+                bestHalf = h;
+                bestMorph = uBtnMorphs[i];
+              }
+            }
+
+            float rBar = min(uBarHalfSize.x, uBarHalfSize.y);
+            float dBar = sdRoundedBox(px - uBarCenter, uBarHalfSize, rBar);
+            if (dBar > 0.0) {
+              float sh = exp(-dBar / 7.5) * 0.08;
+              shadowMul *= (1.0 - sh);
+            }
+            if (dBar < bestDist) {
+              bestDist = dBar;
+              bestCenter = uBarCenter;
+              bestHalf = uBarHalfSize;
+              bestMorph = 0.0;
+            }
+
+            col *= shadowMul;
+
+            // Render Liquid Glass surface ONCE for whichever button or bar this pixel belongs to
+            if (bestDist <= 0.0) {
+              float aa = clamp(-bestDist / 1.4, 0.0, 1.0);
+              float rad = min(bestHalf.x, bestHalf.y);
+              vec2 d = px - bestCenter;
+              vec2 inner = clamp(d, -bestHalf + vec2(rad), bestHalf - vec2(rad));
+              vec2 n = normalize(d - inner + vec2(0.0001));
+
+              float edgeT = min(24.0, rad * 0.92);
+              float depth = clamp(-bestDist / edgeT, 0.0, 1.0);
+              float rim = pow(1.0 - depth, 1.75);
+
+              float refractAmt = (14.0 + bestMorph * 9.0) * rim + (1.0 - rim) * 2.5;
+              vec3 glassBg = sampleFrosted(px - n * refractAmt, 1.6 + bestMorph * 0.6);
+              vec3 milky = mix(glassBg, vec3(0.985, 0.988, 0.994), 0.66 - bestMorph * 0.06);
+
+              float topSpec = max(0.0, -n.y) * exp(-pow((depth - 0.06) / 0.07, 2.0)) * (0.36 + bestMorph * 0.12);
+              float botSpec = max(0.0, n.y) * exp(-pow((depth - 0.07) / 0.08, 2.0)) * (0.22 + bestMorph * 0.09);
+              float rimHair = exp(-pow((depth - 0.022) / 0.030, 2.0)) * 0.115;
+
+              vec3 finalGlass = clamp(milky * (1.0 - rimHair) + vec3(topSpec + botSpec), 0.0, 1.0);
+              col = mix(col, finalGlass, aa);
+            }
+
+            // Composite crisp Icons & Text
+            vec4 ovBlack = texture2D(uTexBlack, vUv);
+            col = mix(col, ovBlack.rgb, ovBlack.a);
+
+            vec2 dp = px - uPillCenter;
+            float radP = uPillHalfSize.y;
+            float distP = sdRoundedBox(dp, uPillHalfSize, radP);
+            float pillMask = clamp(-distP / 1.35, 0.0, 1.0);
+
+            // Active Tab Pill (only blue inside the pill mask!)
+            vec4 ovBlueRest = texture2D(uTexBlue, vUv);
+            vec3 restCol = mix(col, ovBlueRest.rgb, ovBlueRest.a * pillMask);
+
+            if (distP > 0.0) {
+              float shadow = exp(-distP / 8.5) * 0.13 * uMorph;
+              float shadowY = exp(-max(0.0, distP - 2.0) / 12.0) * 0.06 * uMorph * clamp(dp.y / max(1.0, uPillHalfSize.y), 0.0, 1.0);
+              col = restCol * (1.0 - clamp(shadow + shadowY, 0.0, 0.18));
+            } else if (uMorph > 0.005) {
+              float aaP = clamp(-distP / 1.35, 0.0, 1.0);
+              vec2 innerP = clamp(dp, -uPillHalfSize + vec2(radP), uPillHalfSize - vec2(radP));
+              vec2 nP = normalize(dp - innerP + vec2(0.0001));
+
+              float depthP = clamp(-distP / 26.0, 0.0, 1.0);
+              float rimP = pow(1.0 - depthP, 1.75);
+              float bulgeP = (1.0 - rimP) * 0.10;
+
+              vec2 offsetP = -nP * uMorph * (rimP * 22.0 + bulgeP * 7.5);
+              vec3 bgRef = sampleFrosted(px + offsetP, 1.5);
+              vec3 pillGlass = mix(bgRef, vec3(0.98, 0.985, 0.995), 0.62);
+
+              vec2 uvG = clamp((px + offsetP) / uRes, 0.001, 0.999);
+              vec4 ovBlue = texture2D(uTexBlue, uvG);
+              vec3 combined = mix(pillGlass, ovBlue.rgb, ovBlue.a);
+
+              float outerHair = exp(-pow((depthP - 0.025) / 0.032, 2.0)) * 0.22 * uMorph;
+              float bevelBand = smoothstep(0.02, 0.16, depthP) * (1.0 - smoothstep(0.24, 0.54, depthP));
+              combined = mix(combined, vec3(0.95, 0.958, 0.972), bevelBand * 0.30 * uMorph);
+
+              float topSpec = max(0.0, -nP.y) * exp(-pow((depthP - 0.07) / 0.075, 2.0)) * 0.28 * uMorph;
+              float botSpec = max(0.0, nP.y) * exp(-pow((depthP - 0.08) / 0.085, 2.0)) * 0.16 * uMorph;
+              float sideSpec = abs(nP.x) * exp(-pow((depthP - 0.06) / 0.06, 2.0)) * 0.10 * uMorph;
+
+              combined = clamp(combined * (1.0 - outerHair) + vec3(topSpec + botSpec + sideSpec), 0.0, 1.0);
+              col = mix(restCol, mix(col, combined, aaP), uMorph);
+            } else {
+              col = restCol;
+            }
+
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `;
+
+        function compile(type, src) {
+          const s = gl.createShader(type);
+          gl.shaderSource(s, src);
+          gl.compileShader(s);
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) return null;
+          return s;
+        }
+
+        const vs = compile(gl.VERTEX_SHADER, vsSource);
+        const fs = compile(gl.FRAGMENT_SHADER, fsSource);
+        if (!vs || !fs) return false;
+
+        glProgram = gl.createProgram();
+        gl.attachShader(glProgram, vs);
+        gl.attachShader(glProgram, fs);
+        gl.linkProgram(glProgram);
+        if (!gl.getProgramParameter(glProgram, gl.LINK_STATUS)) return false;
+
+        gl.useProgram(glProgram);
+
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+          gl.STATIC_DRAW
+        );
+
+        const aPos = gl.getAttribLocation(glProgram, 'aPos');
+        gl.enableVertexAttribArray(aPos);
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+        function createTex() {
+          const t = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          return t;
+        }
+
+        texBg = createTex();
+        texBlack = createTex();
+        texBlue = createTex();
+
+        uniforms = {
+          uTexBg: gl.getUniformLocation(glProgram, 'uTexBg'),
+          uTexBlack: gl.getUniformLocation(glProgram, 'uTexBlack'),
+          uTexBlue: gl.getUniformLocation(glProgram, 'uTexBlue'),
+          uRes: gl.getUniformLocation(glProgram, 'uRes'),
+          uBarCenter: gl.getUniformLocation(glProgram, 'uBarCenter'),
+          uBarHalfSize: gl.getUniformLocation(glProgram, 'uBarHalfSize'),
+          uPillCenter: gl.getUniformLocation(glProgram, 'uPillCenter'),
+          uPillHalfSize: gl.getUniformLocation(glProgram, 'uPillHalfSize'),
+          uMorph: gl.getUniformLocation(glProgram, 'uMorph'),
+          uBtns: gl.getUniformLocation(glProgram, 'uBtns'),
+          uBtnMorphs: gl.getUniformLocation(glProgram, 'uBtnMorphs')
+        };
+
+        return true;
+      }
+
+      const hasWebGL = initWebGL();
+      if (!hasWebGL) {
+        ctx2dFallback = canvas.getContext('2d');
+      }
+
+      function render2DFallback() {
+        const c = ctx2dFallback;
+        if (!c) return;
+        c.save();
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.drawImage(offBg, 0, 0);
+        c.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+        for (let i = 0; i < btnStates.length; i++) {
+          const st = btnStates[i];
+          roundedRectPath(c, st.x - st.rx, st.y - st.ry, st.rx * 2, st.ry * 2, st.ry);
+          c.fillStyle = 'rgba(255,255,255,0.78)';
+          c.fill();
+          c.strokeStyle = 'rgba(255,255,255,0.95)';
+          c.lineWidth = 1.2;
+          c.stroke();
+        }
+
+        const expW = pill.barExpand * 14;
+        const expH = pill.barExpand * 6;
+        roundedRectPath(c, BAR.x - expW * 0.5, BAR.y - expH * 0.5, BAR.w + expW, BAR.h + expH, (BAR.h + expH) * 0.5);
+        c.fillStyle = 'rgba(255,255,255,0.78)';
+        c.fill();
+        c.strokeStyle = 'rgba(255,255,255,0.95)';
+        c.stroke();
+
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.drawImage(offBlack, 0, 0);
+        c.drawImage(offBlue, 0, 0);
+        c.restore();
+      }
+
+      function renderFrame() {
+        renderIconLayers();
+        if (!hasWebGL) {
+          render2DFallback();
+          return;
+        }
+
+        const expW = pill.barExpand * 14;
+        const expH = pill.barExpand * 6;
+
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(glProgram);
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texBg);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offBg);
+        gl.uniform1i(uniforms.uTexBg, 0);
+
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, texBlack);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offBlack);
+        gl.uniform1i(uniforms.uTexBlack, 1);
+
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, texBlue);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offBlue);
+        gl.uniform1i(uniforms.uTexBlue, 2);
+
+        gl.uniform2f(uniforms.uRes, W, H);
+        gl.uniform2f(uniforms.uBarCenter, BAR.x + BAR.w * 0.5, BAR.y + BAR.h * 0.5);
+        gl.uniform2f(uniforms.uBarHalfSize, (BAR.w + expW) * 0.5, (BAR.h + expH) * 0.5);
+
+        gl.uniform2f(uniforms.uPillCenter, pill.x, BAR.y + BAR.h / 2);
+        gl.uniform2f(uniforms.uPillHalfSize, pill.w / 2, pill.h / 2);
+        gl.uniform1f(uniforms.uMorph, pill.glassMorph);
+
+        const btnVec = new Float32Array(24);
+        const btnMorphs = new Float32Array(6);
+        for (let i = 0; i < 6; i++) {
+          const st = btnStates[i];
+          btnVec[i * 4 + 0] = st.x;
+          btnVec[i * 4 + 1] = st.y;
+          btnVec[i * 4 + 2] = st.rx;
+          btnVec[i * 4 + 3] = st.ry;
+          btnMorphs[i] = st.morph;
+        }
+        gl.uniform4fv(uniforms.uBtns, btnVec);
+        gl.uniform1fv(uniforms.uBtnMorphs, btnMorphs);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+
+      let lastTime = performance.now();
+
+      function updatePhysics(now) {
+        const dt = Math.min(0.033, (now - lastTime) / 1000);
+        lastTime = now;
+        const step = dt * 60;
+
+        if (!bgScroll.isDragging) {
+          bgScroll.targetY = Math.max(-180, Math.min(0, bgScroll.targetY));
+        }
+        bgScroll.vy = (bgScroll.vy + (bgScroll.targetY - bgScroll.y) * 0.18 * step) * Math.pow(0.55, step);
+        bgScroll.y += bgScroll.vy * step;
+
+        const stiffness = pill.isDragging ? 0.28 : 0.14;
+        const damping = pill.isDragging ? 0.35 : 0.48;
+        const forceX = (pill.targetX - pill.x) * stiffness;
+        pill.vx = (pill.vx + forceX * step) * Math.pow(damping, step);
+        pill.x += pill.vx * step;
+
+        const glassStiffness = pill.targetGlass > pill.glassMorph ? 0.38 : 0.10;
+        const glassDamping = pill.targetGlass > pill.glassMorph ? 0.42 : 0.52;
+        const glassForce = (pill.targetGlass - pill.glassMorph) * glassStiffness;
+        pill.glassVel = (pill.glassVel + glassForce * step) * Math.pow(glassDamping, step);
+        pill.glassMorph = Math.max(0, Math.min(1, pill.glassMorph + pill.glassVel * step));
+
+        const sinkForce = (pill.targetSink - pill.sinkOffset) * 0.14;
+        pill.sinkVel = (pill.sinkVel + sinkForce * step) * Math.pow(0.50, step);
+        pill.sinkOffset += pill.sinkVel * step;
+
+        const barForce = (pill.targetBarExpand - pill.barExpand) * 0.18;
+        pill.barExpandVel = (pill.barExpandVel + barForce * step) * Math.pow(0.48, step);
+        pill.barExpand = Math.max(0, Math.min(1.1, pill.barExpand + pill.barExpandVel * step));
+
+        const glassInflateW = pill.glassMorph * 26 + pill.sinkOffset * 2.5;
+        const glassInflateH = pill.glassMorph * 22 + pill.sinkOffset * 2.0;
+
+        pill.w = Math.max(100, pill.baseW + glassInflateW);
+        pill.h = Math.max(56, pill.baseH + glassInflateH);
+
+        for (let i = 0; i < btnStates.length; i++) {
+          const st = btnStates[i];
+          const b = st.def;
+
+          const sK = st.isDragging ? 0.30 : 0.16;
+          const sD = st.isDragging ? 0.38 : 0.48;
+          st.vx = (st.vx + (st.targetX - st.x) * sK * step) * Math.pow(sD, step);
+          st.vy = (st.vy + (st.targetY - st.y) * sK * step) * Math.pow(sD, step);
+          st.x += st.vx * step;
+          st.y += st.vy * step;
+
+          const smK = st.targetMorph > st.morph ? 0.24 : 0.13;
+          const smForce = (st.targetMorph - st.morph) * smK;
+          st.morphVel = (st.morphVel + smForce * step) * Math.pow(0.50, step);
+          st.morph = Math.max(0, Math.min(1, st.morph + st.morphVel * step));
+
+          const inflate = st.morph * (b.ry >= 30 ? 6.0 : 4.0);
+          st.rx = b.rx + inflate;
+          st.ry = b.ry + inflate;
+        }
+
+        renderFrame();
+        requestAnimationFrame(updatePhysics);
+      }
+
+      function getPointerPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+          x: ((clientX - rect.left) / rect.width) * W,
+          y: ((clientY - rect.top) / rect.height) * H
+        };
+      }
+
+      function findNearestTab(x) {
+        let bestIdx = 0;
+        let minDist = Infinity;
+        for (let i = 0; i < TABS.length; i++) {
+          const d = Math.abs(x - TABS[i].cx);
+          if (d < minDist) {
+            minDist = d;
+            bestIdx = i;
+          }
+        }
+        return bestIdx;
+      }
+
+      function rubberBandOffset(delta, maxPull) {
+        const dist = Math.hypot(delta.x, delta.y);
+        if (dist < 0.001) return { x: 0, y: 0 };
+        const damped = maxPull * Math.tanh(dist / (maxPull * 1.6));
+        return {
+          x: (delta.x / dist) * damped,
+          y: (delta.y / dist) * damped
+        };
+      }
+
+      function hitTestButton(pos) {
+        for (let i = 0; i < btnStates.length; i++) {
+          const b = btnStates[i].def;
+          if (
+            Math.abs(pos.x - b.cx) <= b.rx + 6 &&
+            Math.abs(pos.y - b.cy) <= b.ry + 6
+          ) {
+            return btnStates[i];
+          }
+        }
+        return null;
+      }
+
+      let downPos = null;
+
+      function onPointerDown(e) {
+        const pos = getPointerPos(e);
+        downPos = pos;
+
+        const hitBtn = hitTestButton(pos);
+        if (hitBtn) {
+          activeBtnState = hitBtn;
+          hitBtn.isDragging = true;
+          hitBtn.targetMorph = 1;
+          const b = hitBtn.def;
+          const maxPull = b.ry >= 30 ? 6 : 4;
+          const rb = rubberBandOffset({ x: pos.x - b.cx, y: pos.y - b.cy }, maxPull);
+          hitBtn.targetX = b.cx + rb.x;
+          hitBtn.targetY = b.cy + rb.y;
+          return;
+        }
+
+        if (pos.y >= BAR.y - 12 && pos.y <= BAR.y + BAR.h + 12 && pos.x <= BAR.x + BAR.w + 14) {
+          pill.isDragging = true;
+          pill.targetGlass = 1;
+          pill.targetBarExpand = 1;
+          pill.sinkVel = -1.2;
+
+          const minX = TABS[0].cx - 10;
+          const maxX = TABS[2].cx + 10;
+          pill.targetX = Math.max(minX, Math.min(maxX, pos.x));
+          return;
+        }
+
+        bgScroll.isDragging = true;
+        bgScroll.lastPointerY = pos.y;
+      }
+
+      function onPointerMove(e) {
+        const pos = getPointerPos(e);
+
+        if (activeBtnState && activeBtnState.isDragging) {
+          const b = activeBtnState.def;
+          const maxPull = b.ry >= 30 ? 6 : 4;
+          const rb = rubberBandOffset({ x: pos.x - b.cx, y: pos.y - b.cy }, maxPull);
+          activeBtnState.targetX = b.cx + rb.x;
+          activeBtnState.targetY = b.cy + rb.y;
+          return;
+        }
+
+        if (pill.isDragging) {
+          const minX = TABS[0].cx - 14;
+          const maxX = TABS[2].cx + 14;
+          pill.targetX = Math.max(minX, Math.min(maxX, pos.x));
+          return;
+        }
+
+        if (bgScroll.isDragging) {
+          const dy = pos.y - bgScroll.lastPointerY;
+          bgScroll.lastPointerY = pos.y;
+          bgScroll.targetY = Math.max(-220, Math.min(40, bgScroll.targetY + dy));
+        }
+      }
+
+      function onPointerUp() {
+        if (bgScroll.isDragging) {
+          bgScroll.isDragging = false;
+        }
+
+        if (activeBtnState && activeBtnState.isDragging) {
+          const st = activeBtnState;
+          const b = st.def;
+          st.isDragging = false;
+          st.targetX = b.cx;
+          st.targetY = b.cy;
+          st.targetMorph = 0;
+
+          if (downPos) {
+            const moved = Math.hypot(st.x - b.cx, st.y - b.cy);
+            if (moved < 6 && (b.id === 'select' || b.id === 'plus' || b.id === 'filter')) {
+              st.toggled = !st.toggled;
+            }
+          }
+          return;
+        }
+
+        if (!pill.isDragging) return;
+        pill.isDragging = false;
+        const nearest = findNearestTab(pill.targetX);
+        pill.selectedIndex = nearest;
+        pill.targetX = TABS[nearest].cx;
+        pill.targetGlass = 0;
+        pill.targetBarExpand = 0;
+        pill.sinkVel = -1.5;
+      }
+
+      canvas.addEventListener('mousedown', onPointerDown);
+      window.addEventListener('mousemove', onPointerMove);
+      window.addEventListener('mouseup', onPointerUp);
+
+      canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        onPointerDown(e);
+      }, { passive: false });
+      window.addEventListener('touchmove', (e) => {
+        if (pill.isDragging || bgScroll.isDragging || (activeBtnState && activeBtnState.isDragging)) {
+          e.preventDefault();
+        }
+        onPointerMove(e);
+      }, { passive: false });
+      window.addEventListener('touchend', onPointerUp);
+
+      requestAnimationFrame(updatePhysics);
+    })();
+  </script>
+</body>
+</html>

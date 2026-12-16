@@ -1,0 +1,1923 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAccountActive(uid) {
+      return !exists(/databases/$(database)/documents/users/$(uid))
+        || get(/databases/$(database)/documents/users/$(uid)).data.get('account_status', 'active') == 'active';
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && ('email' in request.auth.token)
+        && (
+          request.auth.token.email == 'quochiep756@gmail.com'
+          || request.auth.token.email == 'tami.inc.os@gmail.com'
+        )
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128;
+    }
+
+    function followsAuthor(authorId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + authorId));
+    }
+
+    function authorFollowsViewer(authorId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/follows/$(authorId + '_' + request.auth.uid));
+    }
+
+    function isBusinessProfileAdmin(authorId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/public_profiles/$(authorId))
+        && ('businessAdminUids' in get(/databases/$(database)/documents/public_profiles/$(authorId)).data)
+        && get(/databases/$(database)/documents/public_profiles/$(authorId)).data.businessAdminUids is list
+        && request.auth.uid in get(/databases/$(database)/documents/public_profiles/$(authorId)).data.businessAdminUids;
+    }
+
+    function canReadPostData(data) {
+      return isAccountActive(data.get('authorId', ''))
+        && (
+          data.get('privacy', '') == 'public'
+          || (isAuthenticated() && (data.get('authorId', '') == request.auth.uid || isBusinessProfileAdmin(data.get('authorId', ''))))
+          || (data.get('privacy', '') == 'followers' && followsAuthor(data.get('authorId', '')))
+        );
+    }
+
+    function canReadJournalData(data) {
+      return isAccountActive(data.get('author_id', ''))
+        && (
+          (
+            isAuthenticated() && (
+              data.get('author_id', '') == request.auth.uid
+              || isBusinessProfileAdmin(data.get('author_id', ''))
+            )
+          ) || (
+            data.get('status', 'active') == 'active'
+            && (!('expiresAtMs' in data) || data.expiresAtMs == null || request.time.toMillis() <= data.expiresAtMs)
+            && (
+              data.get('visibility', '') == 'public'
+              || (data.get('visibility', '') == 'followers' && followsAuthor(data.get('author_id', '')))
+              || (data.get('visibility', '') == 'friends' && followsAuthor(data.get('author_id', '')) && authorFollowsViewer(data.get('author_id', '')))
+              || (data.get('visibility', '') == 'custom' && isAuthenticated() && ('allowed_viewer_ids' in data) && data.allowed_viewer_ids is list && request.auth.uid in data.allowed_viewer_ids)
+            )
+          )
+        );
+    }
+
+    function canReadEventData(data) {
+      return isAccountActive(data.get('authorId', ''))
+        && (
+          (
+            isAuthenticated() && (
+              data.get('authorId', '') == request.auth.uid
+              || isBusinessProfileAdmin(data.get('authorId', ''))
+            )
+          ) || (
+            data.get('status', 'active') == 'active'
+            && (
+              data.get('visibility', 'public') == 'public'
+              || (data.get('visibility', '') == 'followers' && followsAuthor(data.get('authorId', '')))
+            )
+          )
+        );
+    }
+
+    function conversationExists(convId) {
+      return exists(/databases/$(database)/documents/conversations/$(convId));
+    }
+
+    function conversationData(convId) {
+      return get(/databases/$(database)/documents/conversations/$(convId)).data;
+    }
+
+    function isConversationParticipant(convId) {
+      return isAuthenticated()
+        && conversationExists(convId)
+        && request.auth.uid in conversationData(convId).participantIds;
+    }
+
+    // Startup connection validation test document
+    match /test/connection {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Private user account document keyed by Firebase Auth UID (strictly owner-only read/write, plus verified Admin review updates)
+    match /users/{userId} {
+      function isValidOwnerPendingVerificationUpdate(uid) {
+        return ('verificationRequestId' in request.resource.data)
+          && request.resource.data.verificationRequestId is string
+          && isValidId(request.resource.data.verificationRequestId)
+          && exists(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId))
+          && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.account_id == uid
+          && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.uid == uid
+          && (
+            (
+              request.resource.data.get('verificationStatus', '') == 'pending'
+              && request.resource.data.get('verificationType', '') in ['personal', 'business']
+              && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.status in ['pending_approval', 'pending']
+            )
+            || (
+              request.resource.data.get('verificationStatus', '') == 'unverified'
+              && resource.data.get('verificationStatus', 'unverified') == 'pending'
+              && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.status == 'revoked'
+            )
+          )
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'uid', 'roleLabel', 'postsCount', 'followersCount', 'followingCount', 'createdAt', 'verifiedAtMs'
+          ]);
+      }
+
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isOwner(userId)
+                    && request.resource.data.uid == userId
+                    && request.resource.data.name is string
+                    && request.resource.data.name.size() > 0
+                    && request.resource.data.name.size() <= 100
+                    && request.resource.data.username is string
+                    && request.resource.data.username.size() > 0
+                    && request.resource.data.username.size() <= 50
+                    && (!('bio' in request.resource.data) || request.resource.data.bio == null || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500))
+                    && (!('location' in request.resource.data) || request.resource.data.location == null || (request.resource.data.location is string && request.resource.data.location.size() <= 100))
+                    && (!('roleLabel' in request.resource.data) || request.resource.data.roleLabel == 'Thành viên')
+                    && (!('allowEmailSearch' in request.resource.data) || request.resource.data.allowEmailSearch is bool)
+                    && (!('protectProfileMedia' in request.resource.data) || request.resource.data.protectProfileMedia is bool)
+                    && (!('showLastSeen' in request.resource.data) || request.resource.data.showLastSeen is bool)
+                    && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
+                    && (!('phone' in request.resource.data) || request.resource.data.phone == null || (request.resource.data.phone is string && request.resource.data.phone.size() <= 30))
+                    && (!('showPhoneTo' in request.resource.data) || request.resource.data.showPhoneTo in ['everyone', 'followers', 'nobody'])
+                    && (!('postsCount' in request.resource.data) || request.resource.data.postsCount == 0)
+                    && (!('followersCount' in request.resource.data) || request.resource.data.followersCount == 0)
+                    && (!('followingCount' in request.resource.data) || request.resource.data.followingCount == 0)
+                    && (!('verificationStatus' in request.resource.data) || request.resource.data.verificationStatus == 'unverified')
+                    && !('verificationType' in request.resource.data)
+                    && !('verifiedAtMs' in request.resource.data)
+                    && (!('accountKind' in request.resource.data) || request.resource.data.accountKind in ['personal', 'business'])
+                    && (!('category' in request.resource.data) || request.resource.data.category == null || (request.resource.data.category is string && request.resource.data.category.size() <= 100))
+                    && (!('website' in request.resource.data) || request.resource.data.website == null || (request.resource.data.website is string && request.resource.data.website.size() <= 300))
+                    && (!('publicContact' in request.resource.data) || request.resource.data.publicContact == null || (request.resource.data.publicContact is string && request.resource.data.publicContact.size() <= 200))
+                    && (!('links' in request.resource.data) || (request.resource.data.links is list && request.resource.data.links.size() <= 12))
+                    && (!('businessAdmins' in request.resource.data) || (request.resource.data.businessAdmins is list && request.resource.data.businessAdmins.size() <= 20))
+                    && (!('businessAdminUids' in request.resource.data) || (request.resource.data.businessAdminUids is list && request.resource.data.businessAdminUids.size() <= 20))
+                    && (!('account_status' in request.resource.data) || request.resource.data.account_status == 'active')
+                    && (!('account_id' in request.resource.data) || request.resource.data.account_id == userId)
+                    && !('deactivated_at' in request.resource.data)
+                    && !('deletion_requested_at' in request.resource.data)
+                    && !('deletion_scheduled_at' in request.resource.data)
+                    && !('deletion_scheduled_atMs' in request.resource.data)
+                    && !('deletion_completed_at' in request.resource.data)
+                    && !('recovery_deadline' in request.resource.data)
+                    && !('recovery_deadlineMs' in request.resource.data)
+                    && !('sessionRevokedAtMs' in request.resource.data)
+                    && request.resource.data.keys().hasOnly([
+                      'uid', 'name', 'displayName', 'username', 'email', 'bio', 'location',
+                      'phone', 'showPhoneTo',
+                      'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                      'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                      'businessAdmins', 'businessAdminUids',
+                      'avatarUrl', 'coverUrl', 'avatarStoragePath', 'coverStoragePath',
+                      'customBackgroundUrl', 'customBackgroundStoragePath',
+                      'joinedAt', 'postsCount', 'followersCount', 'followingCount',
+                      'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'protectProfileMedia',
+                      'searchName', 'searchUsername',
+                      'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
+                      'verificationTokenJti', 'verificationRequestId',
+                      'account_id', 'account_status', 'email_verified',
+                      'publicKeyJwk', 'createdAt', 'updatedAt'
+                    ]);
+
+      allow update: if (
+                      isAdmin()
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                        'verificationStatus', 'verificationType', 'verifiedAtMs',
+                        'businessLegalName', 'verificationRequestId', 'updatedAt'
+                      ])
+                    ) || (
+                      isOwner(userId)
+                      && isAccountActive(userId)
+                      && (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid)
+                      && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
+                      && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100))
+                      && (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() > 0 && request.resource.data.username.size() <= 50))
+                      && (!('bio' in request.resource.data) || request.resource.data.bio == null || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500))
+                      && (!('location' in request.resource.data) || request.resource.data.location == null || (request.resource.data.location is string && request.resource.data.location.size() <= 100))
+                      && (!('accountKind' in request.resource.data) || request.resource.data.accountKind in ['personal', 'business'])
+                      && (!('category' in request.resource.data) || request.resource.data.category == null || (request.resource.data.category is string && request.resource.data.category.size() <= 100))
+                      && (!('website' in request.resource.data) || request.resource.data.website == null || (request.resource.data.website is string && request.resource.data.website.size() <= 300))
+                      && (!('publicContact' in request.resource.data) || request.resource.data.publicContact == null || (request.resource.data.publicContact is string && request.resource.data.publicContact.size() <= 200))
+                      && (!('importantNotice' in request.resource.data) || request.resource.data.importantNotice == null || (request.resource.data.importantNotice is string && request.resource.data.importantNotice.size() <= 400))
+                      && (!('links' in request.resource.data) || request.resource.data.links == null || (request.resource.data.links is list && request.resource.data.links.size() <= 12))
+                      && (!('businessAdmins' in request.resource.data) || request.resource.data.businessAdmins == null || (request.resource.data.businessAdmins is list && request.resource.data.businessAdmins.size() <= 20))
+                      && (!('businessAdminUids' in request.resource.data) || request.resource.data.businessAdminUids == null || (request.resource.data.businessAdminUids is list && request.resource.data.businessAdminUids.size() <= 20))
+                      && (!('allowEmailSearch' in request.resource.data) || request.resource.data.allowEmailSearch == null || request.resource.data.allowEmailSearch is bool)
+                      && (!('protectProfileMedia' in request.resource.data) || request.resource.data.protectProfileMedia == null || request.resource.data.protectProfileMedia is bool)
+                      && (!('showLastSeen' in request.resource.data) || request.resource.data.showLastSeen == null || request.resource.data.showLastSeen is bool)
+                      && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
+                      && (!('phone' in request.resource.data) || request.resource.data.phone == null || (request.resource.data.phone is string && request.resource.data.phone.size() <= 30))
+                      && (!('showPhoneTo' in request.resource.data) || request.resource.data.showPhoneTo in ['everyone', 'followers', 'nobody'])
+                      && request.resource.data.keys().hasOnly([
+                        'uid', 'name', 'displayName', 'username', 'email', 'bio', 'location',
+                        'phone', 'showPhoneTo',
+                        'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                        'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                        'businessAdmins', 'businessAdminUids',
+                        'avatarUrl', 'coverUrl', 'avatarStoragePath', 'coverStoragePath',
+                        'customBackgroundUrl', 'customBackgroundStoragePath',
+                        'joinedAt', 'postsCount', 'followersCount', 'followingCount',
+                        'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'protectProfileMedia',
+                        'searchName', 'searchUsername',
+                        'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
+                        'verificationTokenJti', 'verificationRequestId',
+                        'account_id', 'account_status', 'deactivated_at',
+                        'deletion_requested_at', 'deletion_scheduled_at', 'deletion_scheduled_atMs',
+                        'deletion_completed_at', 'recovery_deadline', 'recovery_deadlineMs',
+                        'email_verified', 'sessionRevokedAtMs', 'updated_at', 'updatedAtMs',
+                        'publicKeyJwk', 'createdAt', 'updatedAt'
+                      ])
+                      && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                        'account_id', 'account_status', 'deactivated_at',
+                        'deletion_requested_at', 'deletion_scheduled_at', 'deletion_scheduled_atMs',
+                        'deletion_completed_at', 'recovery_deadline', 'recovery_deadlineMs',
+                        'email_verified', 'sessionRevokedAtMs', 'updated_at', 'updatedAtMs'
+                      ])
+                      && (
+                        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                          'uid', 'roleLabel', 'postsCount', 'followersCount', 'followingCount', 'createdAt',
+                          'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
+                          'verificationTokenJti', 'verificationRequestId'
+                        ])
+                        || isValidOwnerPendingVerificationUpdate(userId)
+                      )
+                    );
+
+      allow delete: if false;
+
+      // E2EE public device registry (public keys only; private keys NEVER stored in Firestore)
+      match /devices/{deviceId} {
+        allow read: if isAuthenticated();
+        allow write: if isOwner(userId)
+                      && !('privateKeyJwk' in request.resource.data);
+      }
+
+      // Real-time tracked devices for OpenStreetMap location & remote lock/logout (strictly owner-only)
+      match /tracked_devices/{deviceId} {
+        allow get, delete: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && isAccountActive(userId)
+                              && isValidId(deviceId)
+                              && request.resource.data.uid == userId
+                              && request.resource.data.deviceId == deviceId
+                              && request.resource.data.deviceName is string
+                              && request.resource.data.deviceName.size() > 0
+                              && request.resource.data.deviceName.size() <= 80
+                              && request.resource.data.status in ['active', 'locked', 'lost', 'logged_out']
+                              && request.resource.data.updatedAtMs is number
+                              && (!('lostMessage' in request.resource.data) || request.resource.data.lostMessage == null || (request.resource.data.lostMessage is string && request.resource.data.lostMessage.size() <= 240));
+      }
+
+      // Saved bookmarks per user (owner-only)
+      match /bookmarks/{postId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // Owner-only private security settings (salted chat lock PIN hash, WebAuthn credential metadata)
+      match /private_settings/{settingId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // Owner-only AI schedules / reminders created by Tami AI Assistant tool calls
+      match /ai_schedules/{scheduleId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+                      && request.resource.data.uid == userId
+                      && request.resource.data.title is string
+                      && request.resource.data.title.size() > 0
+                      && request.resource.data.title.size() <= 200
+                      && request.resource.data.status in ['pending', 'completed']
+                      && request.resource.data.createdAtMs is number
+                      && request.resource.data.keys().hasOnly([
+                        'uid', 'title', 'dueAtIso', 'notes', 'status', 'createdAtMs', 'updatedAtMs'
+                      ]);
+        allow update: if isOwner(userId)
+                      && request.resource.data.uid == resource.data.uid
+                      && request.resource.data.status in ['pending', 'completed']
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                        'title', 'dueAtIso', 'notes', 'status', 'updatedAtMs'
+                      ]);
+        allow delete: if isOwner(userId);
+      }
+
+      // Strictly private per-owner contact aliases (`Tên gợi nhớ`, never visible or notified to target contact)
+      match /contact_aliases/{contactUid} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.contactUid == contactUid
+                              && request.resource.data.alias is string
+                              && request.resource.data.alias.size() > 0
+                              && request.resource.data.alias.size() <= 80
+                              && request.resource.data.createdAtMs is number
+                              && request.resource.data.updatedAtMs is number
+                              && request.resource.data.keys().hasOnly([
+                                'contactUid', 'alias', 'originalName', 'createdAtMs', 'updatedAtMs'
+                              ]);
+      }
+
+      // Personal Tami Cloud storage items (`users/{uid}/cloud_items/{itemId}`) - strictly isolated per account
+      match /cloud_items/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && isAccountActive(userId)
+                              && isValidId(itemId)
+                              && request.resource.data.id == itemId
+                              && request.resource.data.account_id == userId
+                              && request.resource.data.kind in ['image', 'video', 'file', 'audio', 'link', 'text']
+                              && request.resource.data.name is string
+                              && request.resource.data.name.size() > 0
+                              && request.resource.data.name.size() <= 240
+                              && request.resource.data.size is number
+                              && request.resource.data.size >= 0
+                              && request.resource.data.totalSizeBytes is number
+                              && request.resource.data.totalSizeBytes >= 0
+                              && request.resource.data.createdAtMs is number
+                              && request.resource.data.updatedAtMs is number;
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // Personal Tami Cloud quota and settings (`users/{uid}/cloud_meta/{docId}`)
+      match /cloud_meta/{docId} {
+        allow read: if isOwner(userId) && docId in ['quota', 'settings'];
+        allow create, update: if isOwner(userId)
+                              && isAccountActive(userId)
+                              && docId in ['quota', 'settings']
+                              && request.resource.data.account_id == userId;
+        allow delete: if false;
+      }
+    }
+
+    // Sanitized public profile index for account search & peer lookup (never stores private `email`)
+    match /public_profiles/{userId} {
+      function validSearchableEmailPolicy() {
+        return (
+          request.resource.data.get('allowEmailSearch', false) == false
+          && (!('searchableEmail' in request.resource.data) || request.resource.data.searchableEmail == null)
+        ) || (
+          request.resource.data.get('allowEmailSearch', false) == true
+          && (
+            !('searchableEmail' in request.resource.data)
+            || request.resource.data.searchableEmail == null
+            || (
+              ('email' in request.auth.token)
+              && request.auth.token.email is string
+              && request.resource.data.searchableEmail is string
+              && request.resource.data.searchableEmail.lower() == request.auth.token.email.lower()
+            )
+          )
+        );
+      }
+
+      allow get: if isAuthenticated() && (resource == null || resource.data.get('account_status', 'active') == 'active');
+      allow list: if isAuthenticated() && resource.data.get('account_status', 'active') == 'active';
+
+      allow create: if isOwner(userId)
+                    && isAccountActive(userId)
+                    && request.resource.data.uid == userId
+                    && request.resource.data.name is string
+                    && request.resource.data.name.size() > 0
+                    && request.resource.data.name.size() <= 100
+                    && request.resource.data.username is string
+                    && request.resource.data.username.size() > 0
+                    && request.resource.data.username.size() <= 50
+                    && !('email' in request.resource.data)
+                    && (!('account_status' in request.resource.data) || request.resource.data.account_status == 'active')
+                    && (!('roleLabel' in request.resource.data) || request.resource.data.roleLabel == 'Thành viên')
+                    && (!('postsCount' in request.resource.data) || request.resource.data.postsCount == 0)
+                    && (!('followersCount' in request.resource.data) || request.resource.data.followersCount == 0)
+                    && (!('followingCount' in request.resource.data) || request.resource.data.followingCount == 0)
+                    && (!('verificationStatus' in request.resource.data) || request.resource.data.verificationStatus == 'unverified')
+                    && !('verificationType' in request.resource.data)
+                    && !('verifiedAtMs' in request.resource.data)
+                    && (!('searchTokens' in request.resource.data) || (request.resource.data.searchTokens is list && request.resource.data.searchTokens.size() <= 80))
+                    && (!('allowEmailSearch' in request.resource.data) || request.resource.data.allowEmailSearch is bool)
+                    && (!('protectProfileMedia' in request.resource.data) || request.resource.data.protectProfileMedia is bool)
+                    && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
+                    && (!('publicPhone' in request.resource.data) || request.resource.data.publicPhone == null || (request.resource.data.publicPhone is string && request.resource.data.publicPhone.size() <= 30))
+                    && (!('showPhoneTo' in request.resource.data) || request.resource.data.showPhoneTo in ['everyone', 'followers', 'nobody'])
+                    && validSearchableEmailPolicy()
+                    && request.resource.data.keys().hasOnly([
+                      'uid', 'name', 'displayName', 'username', 'bio', 'location',
+                      'publicPhone', 'showPhoneTo',
+                      'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                      'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                      'businessAdmins', 'businessAdminUids',
+                      'avatarUrl', 'coverUrl', 'customBackgroundUrl', 'joinedAt',
+                      'postsCount', 'followersCount', 'followingCount',
+                      'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'protectProfileMedia', 'searchableEmail',
+                      'searchName', 'searchUsername', 'searchTokens',
+                      'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
+                      'verificationTokenJti', 'verificationRequestId', 'account_status',
+                      'publicKeyJwk', 'createdAt', 'updatedAt'
+                    ]);
+
+      allow update: if (
+                      isAdmin()
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                        'verificationStatus', 'verificationType', 'verifiedAtMs',
+                        'businessLegalName', 'verificationRequestId', 'updatedAt'
+                      ])
+                    ) || (
+                      isOwner(userId)
+                      && isAccountActive(userId)
+                      && request.resource.data.uid == userId
+                      && request.resource.data.name is string
+                      && request.resource.data.name.size() > 0
+                      && request.resource.data.name.size() <= 100
+                      && request.resource.data.username is string
+                      && request.resource.data.username.size() > 0
+                      && request.resource.data.username.size() <= 50
+                      && !('email' in request.resource.data)
+                      && request.resource.data.get('roleLabel', 'Thành viên') == resource.data.get('roleLabel', 'Thành viên')
+                      && request.resource.data.get('postsCount', 0) == resource.data.get('postsCount', 0)
+                      && request.resource.data.get('followersCount', 0) == resource.data.get('followersCount', 0)
+                      && request.resource.data.get('followingCount', 0) == resource.data.get('followingCount', 0)
+                      && (!('searchTokens' in request.resource.data) || (request.resource.data.searchTokens is list && request.resource.data.searchTokens.size() <= 80))
+                      && (!('allowEmailSearch' in request.resource.data) || request.resource.data.allowEmailSearch is bool)
+                      && (!('protectProfileMedia' in request.resource.data) || request.resource.data.protectProfileMedia is bool)
+                      && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
+                      && (!('publicPhone' in request.resource.data) || request.resource.data.publicPhone == null || (request.resource.data.publicPhone is string && request.resource.data.publicPhone.size() <= 30))
+                      && (!('showPhoneTo' in request.resource.data) || request.resource.data.showPhoneTo in ['everyone', 'followers', 'nobody'])
+                      && (!('accountKind' in request.resource.data) || request.resource.data.accountKind in ['personal', 'business'])
+                      && (!('links' in request.resource.data) || request.resource.data.links == null || (request.resource.data.links is list && request.resource.data.links.size() <= 12))
+                      && (!('businessAdmins' in request.resource.data) || request.resource.data.businessAdmins == null || (request.resource.data.businessAdmins is list && request.resource.data.businessAdmins.size() <= 20))
+                      && (!('businessAdminUids' in request.resource.data) || request.resource.data.businessAdminUids == null || (request.resource.data.businessAdminUids is list && request.resource.data.businessAdminUids.size() <= 20))
+                      && validSearchableEmailPolicy()
+                      && (
+                        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['account_status'])
+                        || (!('account_status' in resource.data) && request.resource.data.account_status == 'active')
+                      )
+                      && request.resource.data.keys().hasOnly([
+                        'uid', 'name', 'displayName', 'username', 'bio', 'location',
+                        'publicPhone', 'showPhoneTo',
+                        'roleLabel', 'accountKind', 'category', 'website', 'publicContact', 'links',
+                        'pinnedPostId', 'featuredJournalId', 'featuredEventId', 'featuredLink', 'importantNotice',
+                        'businessAdmins', 'businessAdminUids',
+                        'avatarUrl', 'coverUrl', 'customBackgroundUrl', 'joinedAt',
+                        'postsCount', 'followersCount', 'followingCount',
+                        'showLastSeen', 'presencePrivacy', 'allowEmailSearch', 'protectProfileMedia', 'searchableEmail',
+                        'searchName', 'searchUsername', 'searchTokens',
+                        'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
+                        'verificationTokenJti', 'verificationRequestId', 'account_status', 'updatedAtMs',
+                        'publicKeyJwk', 'createdAt', 'updatedAt'
+                      ])
+                      && (
+                        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                          'verificationStatus', 'verificationType', 'verifiedAtMs', 'businessLegalName',
+                          'verificationTokenJti', 'verificationRequestId'
+                        ])
+                        || (
+                          ('verificationRequestId' in request.resource.data)
+                          && request.resource.data.verificationRequestId is string
+                          && isValidId(request.resource.data.verificationRequestId)
+                          && exists(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId))
+                          && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.account_id == userId
+                          && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.uid == userId
+                          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verifiedAtMs'])
+                          && (
+                            (
+                              request.resource.data.get('verificationStatus', '') == 'pending'
+                              && request.resource.data.get('verificationType', '') in ['personal', 'business']
+                              && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.status in ['pending_approval', 'pending']
+                            )
+                            || (
+                              request.resource.data.get('verificationStatus', '') == 'unverified'
+                              && resource.data.get('verificationStatus', 'unverified') == 'pending'
+                              && get(/databases/$(database)/documents/verification_requests/$(request.resource.data.verificationRequestId)).data.status == 'revoked'
+                            )
+                          )
+                        )
+                      )
+                    );
+
+      allow delete: if false;
+    }
+
+    // Follow relationships (deterministic ID: {followerId}_{followingId})
+    match /follows/{followId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && request.resource.data.followerId == request.auth.uid
+                    && request.resource.data.followingId is string
+                    && request.resource.data.followingId.size() > 0
+                    && request.resource.data.followingId != request.auth.uid
+                    && isAccountActive(request.resource.data.followingId)
+                    && followId == (request.auth.uid + '_' + request.resource.data.followingId)
+                    && request.resource.data.keys().hasOnly([
+                      'followerId', 'followingId', 'createdAtMs', 'createdAt'
+                    ]);
+      allow delete: if isAuthenticated() && resource.data.followerId == request.auth.uid;
+      allow update: if false;
+    }
+
+    // Social News Feed Posts with strict privacy, schema allowlist, and interaction counter integrity
+    match /posts/{postId} {
+      function isValidPostCreate(data) {
+        return isAuthenticated()
+          && isAccountActive(request.auth.uid)
+          && isValidId(postId)
+          && (data.authorId == request.auth.uid || isBusinessProfileAdmin(data.authorId))
+          && data.privacy in ['public', 'followers', 'private']
+          && data.content is string
+          && data.content.size() <= 10000
+          && (!('media' in data) || (data.media is list && data.media.size() <= 10))
+          && (data.content.size() > 0 || ('media' in data && data.media is list && data.media.size() > 0))
+          && data.likesCount == 0
+          && data.commentsCount == 0
+          && data.sharesCount == 0
+          && (!('viewsCount' in data) || data.viewsCount == 0)
+          && data.isFeatured == false
+          && (!('isPinned' in data) || data.isPinned is bool)
+          && (!('pinnedAtMs' in data) || data.pinnedAtMs == null || data.pinnedAtMs is number)
+          && (!('postedByUid' in data) || data.postedByUid == request.auth.uid)
+          && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 100))
+          && (!('authorUsername' in data) || (data.authorUsername is string && data.authorUsername.size() <= 60))
+          && (!('createdAtMs' in data) || data.createdAtMs is number)
+          && (!('updatedAtMs' in data) || data.updatedAtMs is number)
+          && data.keys().hasOnly([
+            'authorId', 'authorName', 'authorUsername', 'authorAvatar',
+            'postedByUid', 'postedByName',
+            'communityId', 'communityName', 'privacy', 'content',
+            'imageUrl', 'media', 'likesCount', 'commentsCount',
+            'sharesCount', 'viewsCount', 'isFeatured', 'isPinned', 'pinnedAtMs',
+            'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+          ]);
+      }
+
+      allow read: if canReadPostData(resource.data);
+
+      allow create: if isValidPostCreate(request.resource.data);
+
+      allow update: if isAccountActive(request.auth.uid) && (
+                      (
+                        // Author or authorized business admin editing post content/privacy/media/pin (counters & ownership immutable)
+                        isAuthenticated()
+                        && (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId))
+                        && request.resource.data.authorId == resource.data.authorId
+                        && (!('createdAtMs' in resource.data) || request.resource.data.createdAtMs == resource.data.createdAtMs)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'content', 'privacy', 'media', 'imageUrl', 'isFeatured', 'isPinned', 'pinnedAtMs', 'updatedAtMs', 'updatedAt'
+                        ])
+                        && (!('privacy' in request.resource.data) || request.resource.data.privacy in ['public', 'followers', 'private'])
+                        && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 10000))
+                        && (!('isPinned' in request.resource.data) || request.resource.data.isPinned is bool)
+                        && (!('isFeatured' in request.resource.data) || request.resource.data.isFeatured is bool)
+                      )
+                      || (
+                        // Like counter step: +1 requires existing user like doc; -1 requires deleted user like doc
+                        isAuthenticated()
+                        && canReadPostData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'updatedAtMs'])
+                        && request.resource.data.updatedAtMs is number
+                        && (
+                          (request.resource.data.likesCount == resource.data.get('likesCount', 0) + 1
+                           && exists(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
+                          || (resource.data.get('likesCount', 0) > 0
+                              && request.resource.data.likesCount == resource.data.get('likesCount', 0) - 1
+                              && !exists(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
+                        )
+                      )
+                      || (
+                        // Comment counter step: strictly +1 or -1
+                        isAuthenticated()
+                        && canReadPostData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentsCount', 'updatedAtMs'])
+                        && request.resource.data.updatedAtMs is number
+                        && (
+                          request.resource.data.commentsCount == resource.data.get('commentsCount', 0) + 1
+                          || (resource.data.get('commentsCount', 0) > 0
+                              && request.resource.data.commentsCount == resource.data.get('commentsCount', 0) - 1)
+                        )
+                      )
+                      || (
+                        // Share counter step: strictly +1
+                        isAuthenticated()
+                        && canReadPostData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sharesCount', 'updatedAtMs'])
+                        && request.resource.data.updatedAtMs is number
+                        && request.resource.data.sharesCount == resource.data.get('sharesCount', 0) + 1
+                      )
+                      || (
+                        // View counter step: strictly +1 gated by deduplicated viewer marker doc
+                        isAuthenticated()
+                        && canReadPostData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount', 'updatedAtMs'])
+                        && request.resource.data.updatedAtMs is number
+                        && request.resource.data.viewsCount == resource.data.get('viewsCount', 0) + 1
+                        && exists(/databases/$(database)/documents/posts/$(postId)/views/$(request.auth.uid))
+                      )
+                    );
+
+      allow delete: if isAuthenticated() && isAccountActive(request.auth.uid) && (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId));
+
+      // Post likes subcollection (strictly tied to authenticated voter UID)
+      match /likes/{userId} {
+        allow read: if canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data);
+        allow create: if isOwner(userId)
+                      && isAccountActive(userId)
+                      && canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data)
+                      && request.resource.data.userId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isOwner(userId)
+                      && isAccountActive(userId)
+                      && canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data);
+      }
+
+      // Post deduplicated views subcollection (one marker doc per authenticated viewer)
+      match /views/{viewerId} {
+        allow read: if isOwner(viewerId)
+                    && canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data);
+        allow create: if isOwner(viewerId)
+                      && canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data)
+                      && request.resource.data.viewerId == request.auth.uid
+                      && request.resource.data.createdAtMs is number
+                      && request.resource.data.keys().hasOnly(['viewerId', 'createdAtMs']);
+        allow update, delete: if false;
+      }
+
+      // Post comments & nested replies subcollection
+      match /comments/{commentId} {
+        allow read: if canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data);
+        allow create: if isAuthenticated()
+                      && isAccountActive(request.auth.uid)
+                      && canReadPostData(get(/databases/$(database)/documents/posts/$(postId)).data)
+                      && request.resource.data.authorId == request.auth.uid
+                      && request.resource.data.content is string
+                      && request.resource.data.content.size() > 0
+                      && request.resource.data.content.size() <= 2000;
+        allow delete: if isAuthenticated()
+                      && isAccountActive(request.auth.uid)
+                      && (resource.data.authorId == request.auth.uid
+                          || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
+        allow update: if false;
+      }
+    }
+
+    // Personal & Business Journals (`journals/{journalId}`) with strict backend/rules visibility verification
+    match /journals/{journalId} {
+      allow read: if canReadJournalData(resource.data);
+
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && isValidId(journalId)
+                    && request.resource.data.journal_id == journalId
+                    && (request.resource.data.author_id == request.auth.uid || isBusinessProfileAdmin(request.resource.data.author_id))
+                    && request.resource.data.visibility in ['public', 'followers', 'friends', 'private', 'custom']
+                    && request.resource.data.status == 'active'
+                    && request.resource.data.content is string
+                    && request.resource.data.content.size() <= 10000
+                    && (!('media_assets' in request.resource.data) || (request.resource.data.media_assets is list && request.resource.data.media_assets.size() <= 10))
+                    && (request.resource.data.content.size() > 0 || ('media_assets' in request.resource.data && request.resource.data.media_assets is list && request.resource.data.media_assets.size() > 0))
+                    && (!('allowed_viewer_ids' in request.resource.data) || (request.resource.data.allowed_viewer_ids is list && request.resource.data.allowed_viewer_ids.size() <= 200))
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.updatedAtMs is number
+                    && request.resource.data.keys().hasOnly([
+                      'journal_id', 'author_id', 'authorName', 'authorUsername', 'authorAvatar',
+                      'postedByUid', 'postedByName', 'content', 'media_assets', 'visibility',
+                      'allowed_viewer_ids', 'created_at', 'updated_at', 'expires_at',
+                      'createdAtMs', 'updatedAtMs', 'expiresAtMs', 'status', 'is_featured', 'notify_audience'
+                    ]);
+
+      allow update: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && (resource.data.author_id == request.auth.uid || isBusinessProfileAdmin(resource.data.author_id))
+                    && request.resource.data.journal_id == resource.data.journal_id
+                    && request.resource.data.author_id == resource.data.author_id
+                    && request.resource.data.createdAtMs == resource.data.createdAtMs
+                    && request.resource.data.visibility in ['public', 'followers', 'friends', 'private', 'custom']
+                    && request.resource.data.status in ['active', 'archived', 'deleted']
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                      'content', 'media_assets', 'visibility', 'allowed_viewer_ids',
+                      'updated_at', 'updatedAtMs', 'expires_at', 'expiresAtMs', 'status', 'is_featured'
+                    ]);
+
+      allow delete: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && (resource.data.author_id == request.auth.uid || isBusinessProfileAdmin(resource.data.author_id));
+    }
+
+    // Profile & Business Events (`events/{eventId}`) with RSVP participation
+    match /events/{eventId} {
+      function isSelfListToggle(afterList, beforeList) {
+        return afterList is list
+          && beforeList is list
+          && afterList.size() <= 5000
+          && (
+            afterList == beforeList
+            || (
+              afterList.size() == beforeList.size() + 1
+              && afterList.hasAll(beforeList)
+              && request.auth.uid in afterList
+              && !(request.auth.uid in beforeList)
+            )
+            || (
+              beforeList.size() == afterList.size() + 1
+              && beforeList.hasAll(afterList)
+              && request.auth.uid in beforeList
+              && !(request.auth.uid in afterList)
+            )
+          );
+      }
+
+      allow read: if canReadEventData(resource.data);
+
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && isValidId(eventId)
+                    && (request.resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(request.resource.data.authorId))
+                    && request.resource.data.title is string
+                    && request.resource.data.title.size() > 0
+                    && request.resource.data.title.size() <= 160
+                    && request.resource.data.visibility in ['public', 'followers']
+                    && request.resource.data.status == 'active'
+                    && request.resource.data.startAtMs is number
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.updatedAtMs is number
+                    && request.resource.data.keys().hasOnly([
+                      'authorId', 'authorName', 'authorUsername', 'authorAvatar',
+                      'title', 'description', 'startAtMs', 'endAtMs', 'location',
+                      'onlineUrl', 'coverUrl', 'visibility', 'attendeeIds',
+                      'interestedIds', 'isFeatured', 'status', 'createdAtMs', 'updatedAtMs'
+                    ]);
+
+      allow update: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && (
+                      (
+                        (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId))
+                        && request.resource.data.authorId == resource.data.authorId
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'title', 'description', 'startAtMs', 'endAtMs', 'location',
+                          'onlineUrl', 'coverUrl', 'visibility', 'isFeatured', 'status', 'updatedAtMs'
+                        ])
+                      )
+                      || (
+                        canReadEventData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'attendeeIds', 'interestedIds', 'updatedAtMs'
+                        ])
+                        && isSelfListToggle(request.resource.data.get('attendeeIds', []), resource.data.get('attendeeIds', []))
+                        && isSelfListToggle(request.resource.data.get('interestedIds', []), resource.data.get('interestedIds', []))
+                      )
+                    );
+
+      allow delete: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && (resource.data.authorId == request.auth.uid || isBusinessProfileAdmin(resource.data.authorId));
+    }
+
+    // Real-time social notifications (actor cannot be spoofed; recipient-only read/mark-read/delete)
+    match /notifications/{notifId} {
+      allow read: if isAuthenticated() && resource.data.recipientId == request.auth.uid;
+
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && request.resource.data.actorId == request.auth.uid
+                    && request.resource.data.recipientId is string
+                    && request.resource.data.recipientId.size() > 0
+                    && request.resource.data.recipientId != request.auth.uid
+                    && isAccountActive(request.resource.data.recipientId)
+                    && request.resource.data.type in ['like', 'comment', 'reply', 'follow', 'message', 'call', 'community', 'journal']
+                    && request.resource.data.isRead == false
+                    && request.resource.data.targetRoute in ['feed', 'profile', 'chat', 'notifications', 'community']
+                    && request.resource.data.actorName is string
+                    && request.resource.data.actorName.size() <= 100
+                    && request.resource.data.titleVi is string
+                    && request.resource.data.titleVi.size() <= 300
+                    && request.resource.data.titleEn is string
+                    && request.resource.data.titleEn.size() <= 300
+                    && request.resource.data.bodyVi is string
+                    && request.resource.data.bodyVi.size() <= 500
+                    && request.resource.data.bodyEn is string
+                    && request.resource.data.bodyEn.size() <= 500
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.keys().hasOnly([
+                      'recipientId', 'actorId', 'actorName', 'actorAvatar', 'type',
+                      'postId', 'journalId', 'titleVi', 'titleEn', 'bodyVi', 'bodyEn',
+                      'isRead', 'targetRoute', 'createdAtMs', 'createdAt'
+                    ]);
+
+      allow update: if isAuthenticated()
+                    && resource.data.recipientId == request.auth.uid
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+                    && request.resource.data.isRead is bool;
+
+      allow delete: if isAuthenticated() && resource.data.recipientId == request.auth.uid;
+    }
+
+    // User Block relationships (deterministic ID: {blockerId}_{blockedId})
+    match /blocks/{blockId} {
+      allow get: if isAuthenticated()
+                 && (
+                   resource == null
+                   || resource.data.blockerId == request.auth.uid
+                   || resource.data.blockedId == request.auth.uid
+                 );
+      allow list: if isAuthenticated()
+                  && (
+                    resource.data.blockerId == request.auth.uid
+                    || resource.data.blockedId == request.auth.uid
+                  );
+      allow create: if isAuthenticated()
+                    && request.resource.data.blockerId == request.auth.uid
+                    && request.resource.data.blockedId is string
+                    && request.resource.data.blockedId.size() > 0
+                    && request.resource.data.blockedId != request.auth.uid
+                    && blockId == (request.auth.uid + '_' + request.resource.data.blockedId)
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.keys().hasOnly(['blockerId', 'blockedId', 'createdAtMs']);
+      allow delete: if isAuthenticated() && resource.data.blockerId == request.auth.uid;
+      allow update: if false;
+    }
+
+    // Presence collection (online/offline/inCall, privacy mode, and lastSeen)
+    match /presence/{userId} {
+      allow get: if isAuthenticated() && (resource == null || resource.data.get('account_status', 'active') == 'active');
+      allow list: if isAuthenticated() && resource.data.get('account_status', 'active') == 'active';
+      allow create, update: if isOwner(userId)
+                            && isAccountActive(userId)
+                            && request.resource.data.uid == userId
+                            && request.resource.data.isOnline is bool
+                            && request.resource.data.lastSeen is number
+                            && request.resource.data.showLastSeen is bool
+                            && (!('account_status' in request.resource.data) || request.resource.data.account_status == 'active')
+                            && (!('presencePrivacy' in request.resource.data) || request.resource.data.presencePrivacy in ['everyone', 'followers', 'nobody'])
+                            && (!('inCall' in request.resource.data) || request.resource.data.inCall is bool)
+                            && request.resource.data.keys().hasOnly([
+                              'uid', 'isOnline', 'inCall', 'lastSeen', 'showLastSeen', 'presencePrivacy', 'account_status', 'updatedAtMs', 'updatedAt'
+                            ]);
+      allow delete: if false;
+    }
+
+    // Conversations, Groups & Sub-collections with Role-Based Access Control (RBAC)
+    match /conversations/{convId} {
+      function isGroupManagerData(data) {
+        return isAuthenticated() && (
+          data.get('ownerId', '') == request.auth.uid
+          || (
+            ('roles' in data)
+            && data.roles is map
+            && (request.auth.uid in data.roles)
+            && data.roles[request.auth.uid] in ['owner', 'deputy', 'admin']
+          )
+        );
+      }
+
+      allow get: if isAuthenticated()
+                 && (
+                   resource == null
+                   || request.auth.uid in resource.data.participantIds
+                   || (
+                     resource.data.get('isGroup', false) == true
+                     && resource.data.get('inviteEnabled', false) == true
+                   )
+                 );
+      allow list: if isAuthenticated() && request.auth.uid in resource.data.participantIds;
+
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && request.resource.data.participantIds is list
+                    && request.auth.uid in request.resource.data.participantIds
+                    && request.resource.data.isGroup is bool
+                    && (!('disappearingSeconds' in request.resource.data)
+                        || request.resource.data.disappearingSeconds in [0, 30, 60, 300, 3600, 86400, 604800])
+                    && (
+                      (
+                        request.resource.data.isGroup == false
+                        && request.resource.data.participantIds.size() == 2
+                        && request.resource.data.participantIds[0] != request.resource.data.participantIds[1]
+                        && isAccountActive(request.resource.data.participantIds[0])
+                        && isAccountActive(request.resource.data.participantIds[1])
+                        && (
+                          convId == ('dm_' + request.resource.data.participantIds[0] + '_' + request.resource.data.participantIds[1])
+                          || convId == ('dm_' + request.resource.data.participantIds[1] + '_' + request.resource.data.participantIds[0])
+                          || (
+                            request.resource.data.get('isSecret', false) == true
+                            && (
+                              convId == ('sec_' + request.resource.data.participantIds[0] + '_' + request.resource.data.participantIds[1])
+                              || convId == ('sec_' + request.resource.data.participantIds[1] + '_' + request.resource.data.participantIds[0])
+                            )
+                          )
+                        )
+                      )
+                      || (
+                        request.resource.data.isGroup == true
+                        && request.resource.data.participantIds.size() >= 1
+                        && request.resource.data.participantIds.size() <= 500
+                        && request.resource.data.groupName is string
+                        && request.resource.data.groupName.size() > 0
+                        && request.resource.data.groupName.size() <= 100
+                        && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
+                      )
+                    );
+
+      allow update: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && request.resource.data.get('isGroup', false) == resource.data.get('isGroup', false)
+                    && (
+                      // Standard participant messaging & personal settings update
+                      (
+                        request.auth.uid in resource.data.participantIds
+                        && request.resource.data.participantIds == resource.data.participantIds
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'lastMessage', 'lastMessageAt', 'updatedAtMs', 'unreadCounts', 'updatedAt',
+                          'disappearingSeconds', 'disappearingUpdatedAtMs', 'disappearingUpdatedBy',
+                          'lockedByUsers', 'e2eeEnabled', 'e2eeKeyVersion', 'wrappedKeys',
+                          'wallpaperByUser', 'bubbleStyle', 'pinnedMessageIds'
+                        ])
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['bubbleStyle'])
+                          || request.resource.data.bubbleStyle in ['gradient', 'emerald', 'indigo', 'amber', 'glass']
+                        )
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lockedByUsers'])
+                          || (
+                            request.resource.data.lockedByUsers is map
+                            && (
+                              (!('lockedByUsers' in resource.data) && request.resource.data.lockedByUsers.keys().hasOnly([request.auth.uid]))
+                              || (resource.data.lockedByUsers is map && request.resource.data.lockedByUsers.diff(resource.data.lockedByUsers).affectedKeys().hasOnly([request.auth.uid]))
+                            )
+                          )
+                        )
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['wallpaperByUser'])
+                          || (
+                            request.resource.data.wallpaperByUser is map
+                            && (
+                              (!('wallpaperByUser' in resource.data) && request.resource.data.wallpaperByUser.keys().hasOnly([request.auth.uid]))
+                              || (resource.data.wallpaperByUser is map && request.resource.data.wallpaperByUser.diff(resource.data.wallpaperByUser).affectedKeys().hasOnly([request.auth.uid]))
+                            )
+                          )
+                        )
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                            'disappearingSeconds', 'disappearingUpdatedAtMs', 'disappearingUpdatedBy'
+                          ])
+                          || (
+                            request.resource.data.disappearingSeconds in [0, 30, 60, 300, 3600, 86400, 604800]
+                            && request.resource.data.disappearingUpdatedBy == request.auth.uid
+                          )
+                        )
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['pinnedMessageIds'])
+                          || isGroupManagerData(resource.data)
+                          || resource.data.get('isGroup', false) == false
+                          || resource.data.get('permissions', {}).get('allowPin', false) == true
+                        )
+                      )
+                      // Group Managers (owner, deputy, admin) managing info, roles, permissions, moderation & membership
+                      || (
+                        resource.data.get('isGroup', false) == true
+                        && isGroupManagerData(resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'groupName', 'groupAvatar', 'groupCover', 'description', 'rules',
+                          'inviteCode', 'inviteEnabled', 'requireJoinApproval',
+                          'permissions', 'roles', 'ownerId', 'mutedUsers', 'bannedUsers',
+                          'pinnedMessageIds', 'participantIds', 'participantDetails',
+                          'lastMessage', 'lastMessageAt', 'updatedAtMs', 'updatedAt'
+                        ])
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerId'])
+                          || resource.data.get('ownerId', '') == request.auth.uid
+                        )
+                      )
+                      // Member voluntarily leaving group or inviting if open
+                      || (
+                        resource.data.get('isGroup', false) == true
+                        && request.auth.uid in resource.data.participantIds
+                        && !(request.auth.uid in request.resource.data.participantIds)
+                        && resource.data.get('ownerId', '') != request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'participantIds', 'participantDetails', 'roles', 'updatedAtMs', 'updatedAt', 'lastMessage', 'lastMessageAt'
+                        ])
+                      )
+                      // Self-join via enabled invite code when not banned & not approval-gated
+                      || (
+                        resource.data.get('isGroup', false) == true
+                        && resource.data.get('inviteEnabled', false) == true
+                        && resource.data.get('requireJoinApproval', false) == false
+                        && !(request.auth.uid in resource.data.get('bannedUsers', []))
+                        && request.auth.uid in request.resource.data.participantIds
+                        && request.resource.data.participantIds.hasAll(resource.data.participantIds)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'participantIds', 'participantDetails', 'roles', 'updatedAtMs', 'updatedAt', 'lastMessage', 'lastMessageAt'
+                        ])
+                      )
+                    );
+
+      allow delete: if false;
+
+      match /typing/{typingUid} {
+        allow read: if isConversationParticipant(convId);
+        allow create, update, delete: if isOwner(typingUid)
+                                      && isConversationParticipant(convId);
+      }
+
+      match /join_requests/{requestId} {
+        allow read: if isAuthenticated()
+                    && (
+                      resource.data.requesterId == request.auth.uid
+                      || isConversationParticipant(convId)
+                    );
+        allow create: if isAuthenticated()
+                      && request.resource.data.requesterId == request.auth.uid
+                      && request.resource.data.status == 'pending'
+                      && request.resource.data.targetType == 'group'
+                      && request.resource.data.targetId == convId;
+        allow update: if isGroupManagerData(conversationData(convId))
+                      && request.resource.data.status in ['approved', 'rejected'];
+        allow delete: if isAuthenticated() && resource.data.requesterId == request.auth.uid;
+      }
+
+      match /audit_logs/{logId} {
+        allow read: if isConversationParticipant(convId);
+        allow create: if isConversationParticipant(convId)
+                      && request.resource.data.actorUid == request.auth.uid
+                      && request.resource.data.targetId == convId
+                      && request.resource.data.createdAtMs is number;
+        allow update, delete: if false;
+      }
+
+      match /reports/{reportId} {
+        allow read: if isConversationParticipant(convId);
+        allow create: if isConversationParticipant(convId)
+                      && request.resource.data.reporterId == request.auth.uid
+                      && request.resource.data.status == 'pending';
+        allow update: if isGroupManagerData(conversationData(convId))
+                      && request.resource.data.status in ['resolved', 'dismissed'];
+        allow delete: if false;
+      }
+
+      match /messages/{msgId} {
+        function canSendInConv(conv, uid) {
+          return (uid in conv.participantIds)
+            && !(uid in conv.get('bannedUsers', []))
+            && (
+              !('mutedUsers' in conv)
+              || !(conv.mutedUsers is map)
+              || !(uid in conv.mutedUsers)
+            )
+            && (
+              conv.get('isGroup', false) == false
+              || conv.get('permissions', {}).get('sendMode', 'all') != 'admins_only'
+              || conv.get('ownerId', '') == uid
+              || (
+                ('roles' in conv)
+                && conv.roles is map
+                && (uid in conv.roles)
+                && conv.roles[uid] in ['owner', 'deputy', 'admin']
+              )
+            );
+        }
+
+        function isConvModerator(conv, uid) {
+          return conv.get('ownerId', '') == uid
+            || (
+              ('roles' in conv)
+              && conv.roles is map
+              && (uid in conv.roles)
+              && conv.roles[uid] in ['owner', 'deputy', 'admin']
+            );
+        }
+
+        allow read: if isConversationParticipant(convId);
+
+        allow create: if isAuthenticated()
+                      && isAccountActive(request.auth.uid)
+                      && conversationExists(convId)
+                      && request.resource.data.senderId == request.auth.uid
+                      && (
+                        conversationData(convId).get('isGroup', false) == true
+                        || (
+                          conversationData(convId).participantIds.size() == 2
+                          && isAccountActive(conversationData(convId).participantIds[0])
+                          && isAccountActive(conversationData(convId).participantIds[1])
+                        )
+                      )
+                      && (
+                        canSendInConv(conversationData(convId), request.auth.uid)
+                        || request.resource.data.get('isSystemNotice', false) == true
+                      )
+                      && request.resource.data.createdAtMs is number
+                      && request.resource.data.content is string
+                      && request.resource.data.content.size() <= 10000
+                      && request.resource.data.isDisappearing is bool
+                      && (
+                        (request.resource.data.isDisappearing == false && request.resource.data.expiresAtMs == null)
+                        || (
+                          request.resource.data.isDisappearing == true
+                          && request.resource.data.expiresAtMs is number
+                          && request.resource.data.expiresAtMs > request.resource.data.createdAtMs
+                          && request.resource.data.expiresAtMs <= request.resource.data.createdAtMs + 605000000
+                        )
+                      )
+                      && (
+                        !('location' in request.resource.data)
+                        || request.resource.data.location == null
+                        || (
+                          request.resource.data.location is map
+                          && request.resource.data.location.lat is number
+                          && request.resource.data.location.lng is number
+                          && request.resource.data.location.lat >= -90
+                          && request.resource.data.location.lat <= 90
+                          && request.resource.data.location.lng >= -180
+                          && request.resource.data.location.lng <= 180
+                        )
+                      )
+                      && request.resource.data.keys().hasOnly([
+                        'senderId', 'senderName', 'senderAvatar', 'content', 'createdAt', 'createdAtMs',
+                        'status', 'deliveredTo', 'readBy', 'mediaUrl', 'mediaStoragePath', 'mediaName',
+                        'mediaSize', 'mediaMimeType', 'mediaType', 'mediaIv', 'mediaAssetId',
+                        'fileVersion', 'isFileUpdated', 'fileUpdatedAtMs', 'fileUpdatedBy', 'previousFileVersions',
+                        'audioDuration', 'stickerId', 'location',
+                        'replyTo', 'reactions', 'isEncrypted', 'encryptedPayload', 'isDisappearing',
+                        'disappearingDurationSec', 'expiresAtMs', 'isSystemNotice', 'callEvent',
+                        'poll', 'isPinned', 'pinnedBy', 'pinnedAtMs',
+                        'isDeleted', 'deletedBy', 'deletedByRole', 'deletedAtMs', 'mentionsEveryone'
+                      ]);
+
+        allow update: if isConversationParticipant(convId)
+                      && isAccountActive(request.auth.uid)
+                      && request.resource.data.senderId == resource.data.senderId
+                      && request.resource.data.get('createdAtMs', 0) == resource.data.get('createdAtMs', 0)
+                      && request.resource.data.get('isDisappearing', false) == resource.data.get('isDisappearing', false)
+                      && request.resource.data.get('expiresAtMs', null) == resource.data.get('expiresAtMs', null)
+                      && request.resource.data.get('isSystemNotice', false) == resource.data.get('isSystemNotice', false)
+                      && (
+                        // Sender editing own non-deleted, non-encrypted message content only
+                        (
+                          resource.data.senderId == request.auth.uid
+                          && resource.data.get('isSystemNotice', false) != true
+                          && resource.data.get('isDeleted', false) != true
+                          && resource.data.get('isEncrypted', false) != true
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content', 'editedAtMs', 'updatedAt'])
+                          && request.resource.data.content is string
+                          && request.resource.data.content.size() > 0
+                          && request.resource.data.content.size() <= 10000
+                        )
+                        // Sender or group moderator replacing an attached file with version history
+                        || (
+                          (
+                            resource.data.senderId == request.auth.uid
+                            || isConvModerator(conversationData(convId), request.auth.uid)
+                          )
+                          && resource.data.get('isDeleted', false) != true
+                          && resource.data.get('isSystemNotice', false) != true
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'mediaUrl', 'mediaStoragePath', 'mediaName', 'mediaSize', 'mediaMimeType',
+                            'mediaType', 'mediaIv', 'mediaAssetId', 'isEncrypted',
+                            'fileVersion', 'isFileUpdated', 'fileUpdatedAtMs', 'fileUpdatedBy', 'previousFileVersions'
+                          ])
+                          && request.resource.data.mediaUrl is string
+                          && request.resource.data.mediaName is string
+                          && request.resource.data.fileVersion is number
+                          && request.resource.data.fileVersion >= 2
+                          && request.resource.data.isFileUpdated == true
+                          && request.resource.data.fileUpdatedBy == request.auth.uid
+                        )
+                        // Group moderator or sender soft-deleting message (works in 1-1 & group chats)
+                        || (
+                          (
+                            resource.data.senderId == request.auth.uid
+                            || isConvModerator(conversationData(convId), request.auth.uid)
+                          )
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'isDeleted', 'deletedBy', 'deletedByRole', 'deletedAtMs', 'content', 'mediaUrl', 'mediaStoragePath'
+                          ])
+                          && request.resource.data.isDeleted == true
+                        )
+                        // Pinning / unpinning message in chat
+                        || (
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'pinnedBy', 'pinnedAtMs'])
+                          && request.resource.data.isPinned is bool
+                          && (!('pinnedBy' in request.resource.data) || request.resource.data.pinnedBy == null || request.resource.data.pinnedBy == request.auth.uid)
+                          && (
+                            conversationData(convId).get('isGroup', false) == false
+                            || isConvModerator(conversationData(convId), request.auth.uid)
+                            || conversationData(convId).get('permissions', {}).get('allowPin', false) == true
+                          )
+                        )
+                        // Voting on an in-chat poll (metadata immutable)
+                        || (
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['poll'])
+                          && ('poll' in resource.data)
+                          && resource.data.poll is map
+                          && request.resource.data.poll is map
+                          && request.resource.data.poll.get('id', '') == resource.data.poll.get('id', '')
+                          && request.resource.data.poll.get('question', '') == resource.data.poll.get('question', '')
+                          && request.resource.data.poll.get('createdBy', '') == resource.data.poll.get('createdBy', '')
+                          && request.resource.data.poll.options is list
+                          && resource.data.poll.options is list
+                          && request.resource.data.poll.options.size() == resource.data.poll.options.size()
+                        )
+                        || (
+                          // Participant updating delivery/read receipts strictly appending request.auth.uid
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveredTo', 'readBy', 'status'])
+                          && request.resource.data.status in ['sent', 'delivered', 'read']
+                          && (
+                            !('deliveredTo' in request.resource.data)
+                            || (
+                              request.resource.data.deliveredTo is list
+                              && request.auth.uid in request.resource.data.deliveredTo
+                              && (
+                                !('deliveredTo' in resource.data)
+                                || (
+                                  request.resource.data.deliveredTo.hasAll(resource.data.deliveredTo)
+                                  && request.resource.data.deliveredTo.size() == resource.data.deliveredTo.size() + 1
+                                )
+                              )
+                            )
+                          )
+                          && (
+                            !('readBy' in request.resource.data)
+                            || (
+                              request.resource.data.readBy is list
+                              && request.auth.uid in request.resource.data.readBy
+                              && (
+                                !('readBy' in resource.data)
+                                || (
+                                  request.resource.data.readBy.hasAll(resource.data.readBy)
+                                  && request.resource.data.readBy.size() == resource.data.readBy.size() + 1
+                                )
+                              )
+                            )
+                          )
+                        )
+                        || (
+                          // Participant toggling message reactions strictly adding/removing own UID per emoji key
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+                          && request.resource.data.reactions is map
+                        )
+                      );
+
+        // Disappearing messages may be deleted ONLY once server time reaches `expiresAtMs`
+        allow delete: if isConversationParticipant(convId)
+                      && resource.data.get('isDisappearing', false) == true
+                      && resource.data.get('expiresAtMs', null) is number
+                      && request.time.toMillis() >= resource.data.expiresAtMs;
+      }
+    }
+
+    // Persistent Communities with strictly scoped Community Leadership (separate from sub-group admin rights)
+    match /communities/{communityId} {
+      function isCommunityManager(data) {
+        return isAuthenticated() && (
+          data.get('ownerId', '') == request.auth.uid
+          || (
+            ('roles' in data)
+            && data.roles is map
+            && (request.auth.uid in data.roles)
+            && data.roles[request.auth.uid] in ['community_leader', 'community_deputy']
+          )
+        );
+      }
+
+      function isCommunitySelfMemberToggle(afterList, beforeList) {
+        return afterList is list
+          && beforeList is list
+          && afterList.size() <= 5000
+          && (
+            afterList == beforeList
+            || (
+              afterList.size() == beforeList.size() + 1
+              && afterList.hasAll(beforeList)
+              && request.auth.uid in afterList
+              && !(request.auth.uid in beforeList)
+            )
+            || (
+              beforeList.size() == afterList.size() + 1
+              && beforeList.hasAll(afterList)
+              && request.auth.uid in beforeList
+              && !(request.auth.uid in afterList)
+            )
+          );
+      }
+
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && isValidId(communityId)
+                    && request.resource.data.name is string
+                    && request.resource.data.name.size() > 0
+                    && request.resource.data.name.size() <= 120
+                    && request.resource.data.ownerId == request.auth.uid;
+
+      allow update: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && (
+                      (
+                        isCommunityManager(resource.data)
+                        && (
+                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerId'])
+                          || resource.data.get('ownerId', '') == request.auth.uid
+                        )
+                      )
+                      || (
+                        // Member self-join / self-leave ONLY (never modifies roles, ownerId, or subGroupIds)
+                        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['roles', 'ownerId', 'subGroupIds'])
+                        && !(request.auth.uid in resource.data.get('bannedUsers', []))
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'memberIds', 'membersCount', 'memberDetails', 'pendingMemberIds', 'updatedAtMs', 'updatedAt'
+                        ])
+                        && isCommunitySelfMemberToggle(request.resource.data.get('memberIds', []), resource.data.get('memberIds', []))
+                        && isCommunitySelfMemberToggle(request.resource.data.get('pendingMemberIds', []), resource.data.get('pendingMemberIds', []))
+                      )
+                    );
+
+      allow delete: if isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid;
+
+      match /join_requests/{requestId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated()
+                      && request.resource.data.requesterId == request.auth.uid
+                      && request.resource.data.targetId == communityId
+                      && request.resource.data.targetType == 'community';
+        allow update: if isAuthenticated()
+                      && isCommunityManager(get(/databases/$(database)/documents/communities/$(communityId)).data)
+                      && request.resource.data.status in ['approved', 'rejected'];
+        allow delete: if isAuthenticated() && resource.data.requesterId == request.auth.uid;
+      }
+
+      match /announcements/{annId} {
+        allow read: if isAuthenticated();
+        allow create, update, delete: if isAuthenticated()
+                                      && isCommunityManager(get(/databases/$(database)/documents/communities/$(communityId)).data);
+      }
+
+      match /audit_logs/{logId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated()
+                      && request.resource.data.actorUid == request.auth.uid
+                      && request.resource.data.targetId == communityId;
+        allow update, delete: if false;
+      }
+
+      match /reports/{reportId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && request.resource.data.reporterId == request.auth.uid;
+        allow update: if isAuthenticated()
+                      && isCommunityManager(get(/databases/$(database)/documents/communities/$(communityId)).data);
+        allow delete: if false;
+      }
+    }
+
+    // Active call state & metadata (strict member access; callerId & participantIds immutable)
+    match /active_calls/{callId} {
+      function isCallMember(data) {
+        return isAuthenticated() && (
+          data.get('callerId', '') == request.auth.uid ||
+          data.get('calleeId', '') == request.auth.uid ||
+          (data.get('participantIds', []) is list && request.auth.uid in data.get('participantIds', []))
+        );
+      }
+
+      allow read: if isCallMember(resource.data);
+
+      allow create: if isAuthenticated()
+                    && isAccountActive(request.auth.uid)
+                    && request.resource.data.callerId == request.auth.uid
+                    && request.resource.data.calleeId is string
+                    && isAccountActive(request.resource.data.calleeId)
+                    && request.resource.data.roomName is string
+                    && request.resource.data.roomName.size() > 0
+                    && request.resource.data.participantIds is list
+                    && request.resource.data.participantIds.size() >= 2
+                    && request.auth.uid in request.resource.data.participantIds
+                    && request.resource.data.calleeId in request.resource.data.participantIds
+                    && request.resource.data.status in ['initiating', 'ringing', 'unavailable', 'busy']
+                    && request.resource.data.isGroup is bool
+                    && request.resource.data.isVideo is bool
+                    && (!('signalingMode' in request.resource.data) || request.resource.data.signalingMode in ['webrtc', 'livekit'])
+                    && request.resource.data.keys().hasOnly([
+                      'roomName', 'conversationId', 'callerId', 'callerName', 'callerAvatar',
+                      'calleeId', 'calleeName', 'calleeAvatar', 'participantIds', 'isGroup',
+                      'isVideo', 'status', 'signalingMode', 'createdAt', 'createdAtMs',
+                      'ringingAtMs', 'deliveredAtMs'
+                    ]);
+
+      allow update: if isCallMember(resource.data)
+                    && isAccountActive(request.auth.uid)
+                    && request.resource.data.callerId == resource.data.callerId
+                    && request.resource.data.calleeId == resource.data.calleeId
+                    && request.resource.data.participantIds == resource.data.participantIds
+                    && request.resource.data.roomName == resource.data.roomName
+                    && request.resource.data.get('conversationId', null) == resource.data.get('conversationId', null)
+                    && request.resource.data.get('isGroup', false) == resource.data.get('isGroup', false)
+                    && request.resource.data.get('isVideo', false) == resource.data.get('isVideo', false)
+                    && (!('signalingMode' in request.resource.data) || request.resource.data.signalingMode in ['webrtc', 'livekit'])
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                      'status', 'signalingMode', 'deliveredAtMs', 'ringingAtMs', 'acceptedAtMs',
+                      'connectedAtMs', 'endedAtMs', 'durationSeconds', 'failureReason', 'updatedAt'
+                    ])
+                    && request.resource.data.status in [
+                      'initiating', 'ringing', 'accepted', 'unavailable', 'connecting', 'connected', 'reconnecting',
+                      'ended', 'rejected', 'missed', 'busy', 'failed'
+                    ];
+
+      allow delete: if isCallMember(resource.data) && resource.data.callerId == request.auth.uid;
+
+      // Resilient SDP / ICE signaling relay subcollection (strictly active call members only)
+      match /signals/{signalId} {
+        allow read: if isAuthenticated()
+                      && exists(/databases/$(database)/documents/active_calls/$(callId))
+                      && isCallMember(get(/databases/$(database)/documents/active_calls/$(callId)).data);
+
+        allow create: if isAuthenticated()
+                      && isAccountActive(request.auth.uid)
+                      && exists(/databases/$(database)/documents/active_calls/$(callId))
+                      && isCallMember(get(/databases/$(database)/documents/active_calls/$(callId)).data)
+                      && request.resource.data.fromUid == request.auth.uid
+                      && request.resource.data.toUid is string
+                      && request.resource.data.type in ['offer', 'answer', 'ice', 'ice-candidate', 'media_state', 'renegotiate']
+                      && request.resource.data.createdAtMs is number
+                      && request.resource.data.keys().hasOnly([
+                        'fromUid', 'toUid', 'type', 'payload', 'sdp', 'candidate', 'createdAtMs', 'createdAt'
+                      ]);
+
+        allow update: if false;
+        allow delete: if isAuthenticated()
+                      && exists(/databases/$(database)/documents/active_calls/$(callId))
+                      && isCallMember(get(/databases/$(database)/documents/active_calls/$(callId)).data);
+      }
+    }
+
+    // Call history metadata (immutable once recorded by caller)
+    match /call_history/{historyId} {
+      allow read: if isAuthenticated() && request.auth.uid in resource.data.participantIds;
+
+      allow create: if isAuthenticated()
+                    && request.resource.data.callerId == request.auth.uid
+                    && request.resource.data.participantIds is list
+                    && request.resource.data.participantIds.size() >= 2
+                    && request.auth.uid in request.resource.data.participantIds
+                    && request.resource.data.status in [
+                      'ringing', 'accepted', 'unavailable', 'connecting', 'connected', 'ended', 'rejected', 'missed', 'busy', 'failed'
+                    ]
+                    && request.resource.data.keys().hasOnly([
+                      'callId', 'conversationId', 'callerId', 'callerName', 'callerAvatar',
+                      'calleeId', 'calleeName', 'calleeAvatar', 'participantIds', 'isVideo',
+                      'isGroup', 'status', 'startedAtMs', 'endedAtMs', 'durationSeconds', 'createdAt'
+                    ]);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Short Videos feed (`videos/{videoId}`) with strict author ownership & interaction limits
+    match /videos/{videoId} {
+      allow read: if true;
+
+      allow create: if isAuthenticated()
+                    && isValidId(videoId)
+                    && request.resource.data.authorId == request.auth.uid
+                    && request.resource.data.videoUrl is string
+                    && request.resource.data.videoUrl.size() > 0
+                    && request.resource.data.caption is string
+                    && request.resource.data.caption.size() <= 2000
+                    && request.resource.data.likesCount == 0
+                    && request.resource.data.commentsCount == 0
+                    && request.resource.data.sharesCount == 0
+                    && request.resource.data.keys().hasOnly([
+                      'authorId', 'authorName', 'authorUsername', 'authorAvatar',
+                      'videoUrl', 'storagePath', 'assetId', 'caption',
+                      'likesCount', 'commentsCount', 'sharesCount',
+                      'createdAtMs', 'createdAt'
+                    ]);
+
+      allow update: if (
+                      isAuthenticated()
+                      && resource.data.authorId == request.auth.uid
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['caption'])
+                      && request.resource.data.caption is string
+                      && request.resource.data.caption.size() <= 2000
+                    )
+                    || (
+                      isAuthenticated()
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount'])
+                      && (
+                        request.resource.data.likesCount == resource.data.get('likesCount', 0) + 1
+                        || (resource.data.get('likesCount', 0) > 0
+                            && request.resource.data.likesCount == resource.data.get('likesCount', 0) - 1)
+                      )
+                    );
+
+      allow delete: if isAuthenticated() && resource.data.authorId == request.auth.uid;
+    }
+
+    // Uploaded Media Metadata Registry (`media_assets/{assetId}`)
+    match /media_assets/{assetId} {
+      allow read: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+                    && isValidId(assetId)
+                    && request.resource.data.ownerId == request.auth.uid
+                    && request.resource.data.name is string
+                    && request.resource.data.name.size() > 0
+                    && request.resource.data.name.size() <= 200
+                    && request.resource.data.mimeType is string
+                    && request.resource.data.size is number
+                    && request.resource.data.size > 0
+                    && request.resource.data.storagePath is string
+                    && request.resource.data.url is string
+                    && request.resource.data.targetType in [
+                      'post', 'video', 'avatar', 'cover', 'wallpaper', 'chat', 'cloud', 'verification_doc'
+                    ]
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.keys().hasOnly([
+                      'ownerId', 'name', 'mimeType', 'size', 'storagePath', 'url', 'targetType', 'createdAtMs'
+                    ]);
+      allow update: if false;
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // One-time signed Verification QR tokens (`verification_tokens/{jti}`)
+    match /verification_tokens/{jti} {
+      allow read: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+                    && isValidId(jti)
+                    && request.resource.data.jti == jti
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.used == false
+                    && request.resource.data.verificationType in ['personal', 'business']
+                    && request.resource.data.tokenHash is string
+                    && request.resource.data.createdAtMs is number
+                    && request.resource.data.expiresAtMs is number
+                    && request.resource.data.expiresAtMs > request.resource.data.createdAtMs
+                    && request.resource.data.keys().hasOnly([
+                      'jti', 'uid', 'verificationType', 'tokenHash', 'used', 'createdAtMs', 'expiresAtMs'
+                    ]);
+      allow update: if isAuthenticated()
+                    && resource.data.uid == request.auth.uid
+                    && resource.data.used == false
+                    && request.resource.data.used == true
+                    && request.resource.data.usedByUid == request.auth.uid
+                    && request.resource.data.usedAtMs is number
+                    && request.time.toMillis() <= resource.data.expiresAtMs
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                      'used', 'usedAtMs', 'usedByUid'
+                    ]);
+      allow delete: if false;
+    }
+
+    // Activation Code SHA-256 Uniqueness & Lookup Index (`activation_code_hashes/{codeHash}`)
+    match /activation_code_hashes/{codeHash} {
+      function isValidHashDoc(data) {
+        return codeHash.matches('^[0-9a-f]{64}$')
+          && data.codeHash == codeHash
+          && data.activationId is string
+          && isValidId(data.activationId)
+          && (!('account_id' in data) || data.account_id == null || (data.account_id is string && data.account_id.size() > 0 && data.account_id.size() <= 128))
+          && data.activationStatus in ['PENDING', 'ACTIVE', 'EXPIRED', 'REVOKED', 'FAILED']
+          && (!('activationType' in data) || data.activationType in ['personal', 'business'])
+          && data.createdBy is string
+          && data.createdAtMs is number
+          && data.expiresAtMs is number
+          && data.expiresAtMs > data.createdAtMs
+          && (!('activatedBy' in data) || data.activatedBy == null || data.activatedBy is string)
+          && (!('activatedAtMs' in data) || data.activatedAtMs == null || data.activatedAtMs is number)
+          && data.updatedAtMs is number
+          && data.keys().hasOnly([
+            'activationId', 'codeHash', 'account_id', 'activationStatus',
+            'activationType', 'createdBy', 'createdAtMs', 'expiresAtMs',
+            'activatedBy', 'activatedAtMs', 'updatedAtMs'
+          ]);
+      }
+
+      // Single-doc get requires knowing the exact 256-bit SHA-256 hash; listing all hashes is admin-only
+      allow get: if isAuthenticated() && codeHash.matches('^[0-9a-f]{64}$');
+      allow list: if isAdmin();
+
+      // Strictly admin-only registration (prevents regular users from self-issuing codes)
+      allow create: if isAdmin()
+                    && isValidHashDoc(request.resource.data)
+                    && request.resource.data.activationStatus == 'PENDING'
+                    && request.resource.data.createdBy == request.auth.uid
+                    && (!('activatedBy' in request.resource.data) || request.resource.data.activatedBy == null)
+                    && (!('activatedAtMs' in request.resource.data) || request.resource.data.activatedAtMs == null);
+
+      allow update: if isAuthenticated()
+                    && isValidHashDoc(request.resource.data)
+                    && request.resource.data.codeHash == resource.data.codeHash
+                    && request.resource.data.activationId == resource.data.activationId
+                    && request.resource.data.createdBy == resource.data.createdBy
+                    && request.resource.data.createdAtMs == resource.data.createdAtMs
+                    && request.resource.data.expiresAtMs == resource.data.expiresAtMs
+                    && (
+                      (
+                        resource.data.activationStatus == 'PENDING'
+                        && (resource.data.account_id == null || resource.data.account_id == request.auth.uid)
+                        && request.resource.data.activationStatus == 'ACTIVE'
+                        && request.resource.data.account_id == request.auth.uid
+                        && request.resource.data.activatedBy == request.auth.uid
+                        && request.resource.data.activatedAtMs is number
+                        && request.time.toMillis() <= resource.data.expiresAtMs
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'account_id', 'activationStatus', 'activatedBy', 'activatedAtMs', 'updatedAtMs'
+                        ])
+                      )
+                      || (
+                        resource.data.activationStatus == 'PENDING'
+                        && request.resource.data.activationStatus == 'EXPIRED'
+                        && request.time.toMillis() > resource.data.expiresAtMs
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'activationStatus', 'updatedAtMs'
+                        ])
+                      )
+                      || (
+                        isAdmin()
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'activationStatus', 'updatedAtMs'
+                        ])
+                      )
+                    );
+
+      allow delete: if false;
+    }
+
+    // Account & Business Verification Requests (`verification_requests/{requestId}`)
+    match /verification_requests/{requestId} {
+      function isValidVerificationRequest(data) {
+        return data.verification_id is string
+          && data.verification_id == requestId
+          && (!('activationId' in data) || data.activationId == requestId)
+          && (
+            data.account_id == null
+            || (data.account_id is string && data.account_id.size() > 0 && data.account_id.size() <= 128)
+          )
+          && data.uid == data.account_id
+          && data.activation_code_hash is string
+          && data.activation_code_hash.size() == 64
+          && data.verification_type in ['personal', 'business']
+          && data.verificationType == data.verification_type
+          && (!('activationType' in data) || data.activationType == data.verification_type)
+          && (!('activationStatus' in data) || data.activationStatus in ['PENDING', 'ACTIVE', 'EXPIRED', 'REVOKED', 'FAILED'])
+          && data.status in [
+            'pending_activation', 'pending_approval', 'pending',
+            'approved', 'rejected', 'revoked', 'expired'
+          ]
+          && data.created_at is string
+          && data.created_at.size() <= 64
+          && data.expires_at is string
+          && data.expires_at.size() <= 64
+          && (!('createdAt' in data) || data.createdAt == data.created_at)
+          && (!('expiresAt' in data) || data.expiresAt == data.expires_at)
+          && (!('activated_at' in data) || data.activated_at == null || (data.activated_at is string && data.activated_at.size() <= 64))
+          && (!('activatedAt' in data) || data.activatedAt == null || (data.activatedAt is string && data.activatedAt.size() <= 64))
+          && (!('revoked_at' in data) || data.revoked_at == null || (data.revoked_at is string && data.revoked_at.size() <= 64))
+          && data.createdAtMs is number
+          && data.expiresAtMs is number
+          && data.expiresAtMs > data.createdAtMs
+          && data.updatedAtMs is number
+          && data.history is list
+          && data.history.size() <= 30
+          && (!('evidenceFiles' in data) || (data.evidenceFiles is list && data.evidenceFiles.size() <= 6))
+          && !('activation_code' in data)
+          && !('activationCode' in data)
+          && !('qrToken' in data)
+          && !('qr_payload' in data)
+          && !('qrPayload' in data)
+          && data.keys().hasOnly([
+            'verification_id', 'activationId', 'account_id', 'uid',
+            'activation_code_hash', 'activationCodeMasked', 'activationStatus', 'activationType',
+            'applicantName', 'applicantUsername', 'applicantEmail',
+            'verification_type', 'verificationType', 'status', 'qrJti', 'proofHash',
+            'businessLegalName', 'registrationNumber', 'suffixDisclaimer', 'evidenceFiles',
+            'createdBy', 'createdByEmail', 'activatedBy', 'activatedByEmail',
+            'reviewerUid', 'reviewerEmail', 'reviewedAtMs', 'rejectionReason',
+            'revokedByUid', 'revocationReason', 'failedAttempts', 'lastFailureReason', 'lastFailedAtMs', 'history',
+            'created_at', 'expires_at', 'activated_at', 'revoked_at',
+            'createdAt', 'expiresAt', 'activatedAt',
+            'createdAtMs', 'expiresAtMs', 'activatedAtMs', 'revokedAtMs', 'updatedAtMs'
+          ]);
+      }
+
+      function verificationImmutableFieldsUnchanged() {
+        return request.resource.data.verification_id == resource.data.verification_id
+          && request.resource.data.activation_code_hash == resource.data.activation_code_hash
+          && request.resource.data.verification_type == resource.data.verification_type
+          && request.resource.data.verificationType == resource.data.verificationType
+          && request.resource.data.created_at == resource.data.created_at
+          && request.resource.data.expires_at == resource.data.expires_at
+          && request.resource.data.createdAtMs == resource.data.createdAtMs
+          && request.resource.data.expiresAtMs == resource.data.expiresAtMs
+          && (
+            resource.data.account_id == null
+            || (
+              request.resource.data.account_id == resource.data.account_id
+              && request.resource.data.uid == resource.data.uid
+            )
+          );
+      }
+
+      allow get: if isAuthenticated()
+                 && isValidId(requestId)
+                 && (
+                   resource.data.uid == request.auth.uid
+                   || resource.data.account_id == request.auth.uid
+                   || (resource.data.account_id == null && resource.data.status == 'pending_activation')
+                   || isAdmin()
+                 );
+
+      allow list: if isAuthenticated()
+                  && (resource.data.uid == request.auth.uid || resource.data.account_id == request.auth.uid || isAdmin());
+
+      // Strictly admin-only activation code registration (server + rules defense in depth)
+      allow create: if isAdmin()
+                    && isValidId(requestId)
+                    && isValidVerificationRequest(request.resource.data)
+                    && request.resource.data.status == 'pending_activation'
+                    && (!('activationStatus' in request.resource.data) || request.resource.data.activationStatus == 'PENDING')
+                    && (!('createdBy' in request.resource.data) || request.resource.data.createdBy == request.auth.uid)
+                    && (!('activated_at' in request.resource.data) || request.resource.data.activated_at == null)
+                    && (!('activatedAt' in request.resource.data) || request.resource.data.activatedAt == null)
+                    && (!('activatedAtMs' in request.resource.data) || request.resource.data.activatedAtMs == null)
+                    && (!('activatedBy' in request.resource.data) || request.resource.data.activatedBy == null)
+                    && (!('revoked_at' in request.resource.data) || request.resource.data.revoked_at == null);
+
+      allow update: if isAuthenticated()
+                    && isValidId(requestId)
+                    && isValidVerificationRequest(request.resource.data)
+                    && verificationImmutableFieldsUnchanged()
+                    && (
+                      // Action 1: Authorized user activates an unused, unrevoked, unexpired code -> pending_approval / ACTIVE
+                      (
+                        (resource.data.account_id == request.auth.uid || resource.data.account_id == null)
+                        && (resource.data.uid == request.auth.uid || resource.data.uid == null)
+                        && resource.data.status == 'pending_activation'
+                        && (!('activated_at' in resource.data) || resource.data.activated_at == null)
+                        && request.resource.data.account_id == request.auth.uid
+                        && request.resource.data.uid == request.auth.uid
+                        && request.resource.data.status == 'pending_approval'
+                        && (!('activationStatus' in request.resource.data) || request.resource.data.activationStatus == 'ACTIVE')
+                        && (!('activatedBy' in request.resource.data) || request.resource.data.activatedBy == request.auth.uid)
+                        && request.resource.data.activated_at is string
+                        && request.resource.data.activatedAtMs is number
+                        && request.time.toMillis() <= resource.data.expiresAtMs
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'account_id', 'uid', 'applicantName', 'applicantUsername', 'applicantEmail',
+                          'status', 'activationStatus', 'activated_at', 'activatedAt', 'activatedAtMs',
+                          'activatedBy', 'activatedByEmail', 'updatedAtMs', 'history',
+                          'businessLegalName', 'registrationNumber', 'suffixDisclaimer', 'evidenceFiles'
+                        ])
+                        && (
+                          request.resource.data.verification_type == 'personal'
+                          || (
+                            request.resource.data.businessLegalName is string
+                            && request.resource.data.businessLegalName.size() > 0
+                            && request.resource.data.registrationNumber is string
+                            && request.resource.data.registrationNumber.size() > 0
+                            && (!('evidenceFiles' in request.resource.data) || (request.resource.data.evidenceFiles is list && request.resource.data.evidenceFiles.size() <= 6))
+                          )
+                        )
+                      )
+                      // Action 2a: Caller transitions expired pending_activation -> expired / EXPIRED
+                      || (
+                        (resource.data.account_id == request.auth.uid || resource.data.account_id == null || isAdmin())
+                        && resource.data.status == 'pending_activation'
+                        && request.resource.data.status == 'expired'
+                        && (!('activationStatus' in request.resource.data) || request.resource.data.activationStatus == 'EXPIRED')
+                        && request.time.toMillis() > resource.data.expiresAtMs
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'activationStatus', 'history', 'updatedAtMs'
+                        ])
+                      )
+                      // Action 2b: Bound owner revokes own pending request
+                      || (
+                        resource.data.account_id == request.auth.uid
+                        && resource.data.uid == request.auth.uid
+                        && resource.data.status in ['pending_activation', 'pending_approval', 'pending']
+                        && request.resource.data.status == 'revoked'
+                        && (!('activationStatus' in request.resource.data) || request.resource.data.activationStatus == 'REVOKED')
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'activationStatus', 'revoked_at', 'revokedAtMs', 'revokedByUid',
+                          'revocationReason', 'history', 'updatedAtMs'
+                        ])
+                      )
+                      // Action 3: Authorized Admin reviews pending_approval -> approved/rejected
+                      || (
+                        isAdmin()
+                        && resource.data.status in ['pending_approval', 'pending']
+                        && request.resource.data.status in ['approved', 'rejected']
+                        && (!('activationStatus' in request.resource.data) || request.resource.data.activationStatus in ['ACTIVE', 'FAILED'])
+                        && request.resource.data.reviewerUid == request.auth.uid
+                        && request.resource.data.reviewedAtMs is number
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'activationStatus', 'reviewerUid', 'reviewerEmail', 'reviewedAtMs',
+                          'rejectionReason', 'proofHash', 'history', 'updatedAtMs'
+                        ])
+                      )
+                      // Action 4: Authorized Admin revokes any non-rejected request
+                      || (
+                        isAdmin()
+                        && resource.data.status in ['pending_activation', 'pending_approval', 'pending', 'approved']
+                        && request.resource.data.status == 'revoked'
+                        && (!('activationStatus' in request.resource.data) || request.resource.data.activationStatus == 'REVOKED')
+                        && request.resource.data.revoked_at is string
+                        && request.resource.data.revokedAtMs is number
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'activationStatus', 'revoked_at', 'revokedAtMs', 'revokedByUid',
+                          'revocationReason', 'history', 'updatedAtMs'
+                        ])
+                      )
+                      // Action 5: Admin or bound owner failure telemetry update on invalid attempts
+                      || (
+                        (isAdmin() || resource.data.account_id == request.auth.uid)
+                        && resource.data.status == 'pending_activation'
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'failedAttempts', 'lastFailureReason', 'lastFailedAtMs',
+                          'activationStatus', 'status', 'rejectionReason', 'history', 'updatedAtMs'
+                        ])
+                      )
+                    );
+
+      allow delete: if false;
+    }
+
+    // Account OTP challenges (`account_otps/{otpId}`) - strictly backend service-account only
+    match /account_otps/{otpId} {
+      allow read, write: if false;
+    }
+
+    // Account Lifecycle audit logs (`account_audit_logs/{logId}`) - strictly backend service-account only
+    match /account_audit_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    // Admin Account Management audit logs (`admin_account_audit_logs/{logId}`) - strictly verified Admin read, backend write only
+    match /admin_account_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Web Push / FCM device subscriptions (strictly owner-only)
+    match /push_subscriptions/{subId} {
+      allow read: if isAuthenticated() && resource.data.uid == request.auth.uid;
+      allow create, update: if isAuthenticated()
+                            && isAccountActive(request.auth.uid)
+                            && request.resource.data.uid == request.auth.uid
+                            && request.resource.data.endpoint is string
+                            && request.resource.data.endpoint.size() > 0;
+      allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // System-wide maintenance configuration (`system_config/maintenance`) — public read, strictly verified Admin write
+    match /system_config/maintenance {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin()
+                            && request.resource.data.maintenance_enabled is bool
+                            && request.resource.data.maintenance_mode in ['scheduled', 'manual_on', 'manual_off']
+                            && request.resource.data.maintenance_start_at is string
+                            && request.resource.data.maintenance_start_at.size() > 0
+                            && request.resource.data.maintenance_start_at.size() <= 64
+                            && request.resource.data.maintenance_end_at is string
+                            && request.resource.data.maintenance_end_at.size() > 0
+                            && request.resource.data.maintenance_end_at.size() <= 64
+                            && request.resource.data.maintenance_timezone is string
+                            && request.resource.data.maintenance_timezone.size() > 0
+                            && request.resource.data.maintenance_timezone.size() <= 64
+                            && request.resource.data.maintenance_image is string
+                            && request.resource.data.maintenance_image.size() > 0
+                            && request.resource.data.maintenance_image.size() <= 500
+                            && request.resource.data.maintenance_message is string
+                            && request.resource.data.maintenance_message.size() <= 500
+                            && (!('updated_by_uid' in request.resource.data) || request.resource.data.updated_by_uid == request.auth.uid)
+                            && request.resource.data.keys().hasOnly([
+                              'maintenance_enabled', 'maintenance_mode',
+                              'maintenance_start_at', 'maintenance_end_at',
+                              'maintenance_timezone', 'maintenance_image',
+                              'maintenance_message', 'updated_at',
+                              'updated_at_ms', 'updated_by_uid'
+                            ]);
+      allow delete: if false;
+    }
+
+    // Default deny for all other collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

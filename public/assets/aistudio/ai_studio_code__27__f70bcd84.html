@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Tami Cloud UI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;600;700;800&display=swap" rel="stylesheet">
+
+  <style>
+    * {
+      box-sizing: border-box;
+      font-family: 'Quicksand', sans-serif;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+    }
+
+    html.dark,
+    html.dark body {
+      background-color: #000000;
+      color: #ffffff;
+    }
+
+    html:not(.dark),
+    html:not(.dark) body {
+      background-color: #f3f5f8;
+      color: #09090b;
+    }
+
+    /* Khung cố định phía dưới màn hình */
+    .tami-bottom-bar-wrap {
+      position: fixed;
+      bottom: calc(16px + env(safe-area-inset-bottom));
+      left: 0;
+      right: 0;
+      z-index: 9990;
+      pointer-events: none;
+    }
+
+    .tami-bottom-bar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    /* Hiệu ứng vỏ Liquid Glass xuyên nền + đổ bóng */
+    .liquid-dock-shell {
+      position: relative;
+      border-radius: 9999px;
+      padding: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      pointer-events: auto;
+      backdrop-filter: blur(22px) saturate(220%) contrast(105%);
+      -webkit-backdrop-filter: blur(22px) saturate(220%) contrast(105%);
+      transition: transform 0.28s cubic-bezier(0.34, 1.4, 0.64, 1), box-shadow 0.28s ease;
+    }
+
+    html.dark .liquid-dock-shell {
+      background: linear-gradient(180deg, rgba(45, 45, 52, 0.34) 0%, rgba(18, 18, 22, 0.38) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      box-shadow:
+        0 16px 38px rgba(0, 0, 0, 0.55),
+        0 4px 14px rgba(0, 0, 0, 0.30),
+        inset 0 1.5px 1.5px rgba(255, 255, 255, 0.28),
+        inset 0 -1px 2px rgba(255, 255, 255, 0.08);
+    }
+
+    html:not(.dark) .liquid-dock-shell {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(245, 247, 250, 0.34) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.84);
+      box-shadow:
+        0 14px 34px rgba(15, 23, 42, 0.13),
+        0 3px 10px rgba(15, 23, 42, 0.06),
+        inset 0 1.5px 2px rgba(255, 255, 255, 0.95),
+        inset 0 -1px 2px rgba(0, 0, 0, 0.04);
+    }
+
+    .liquid-dock-shell.dock-expanded {
+      transform: scale(1.03) translateY(-2px);
+    }
+
+    /* Viên thuốc trượt mượt */
+    #dockSlidingPill {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 0;
+      border-radius: 9999px;
+      z-index: 1;
+      pointer-events: none;
+      transition:
+        transform 0.42s cubic-bezier(0.32, 1.28, 0.48, 1),
+        width 0.28s ease,
+        background 0.25s ease,
+        box-shadow 0.25s ease;
+    }
+
+    html.dark #dockSlidingPill {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.08) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.30), 0 4px 12px rgba(0, 0, 0, 0.30);
+    }
+
+    html:not(.dark) #dockSlidingPill {
+      background: linear-gradient(180deg, rgba(215, 220, 228, 0.56) 0%, rgba(226, 230, 236, 0.44) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.92), 0 3px 10px rgba(0, 0, 0, 0.05);
+    }
+
+    /* Hiệu ứng thấu kính tán sắc viền khi kéo hoặc chuyển tab */
+    #dockSlidingPill.dock-lens-active {
+      backdrop-filter: blur(8px) saturate(250%) contrast(110%) brightness(1.06);
+      -webkit-backdrop-filter: blur(8px) saturate(250%) contrast(110%) brightness(1.06);
+      background: radial-gradient(
+        ellipse at 50% 25%,
+        rgba(255, 255, 255, 0.40) 0%,
+        rgba(255, 255, 255, 0.08) 58%,
+        rgba(255, 255, 255, 0.22) 100%
+      ) !important;
+      border: 1px solid rgba(255, 255, 255, 0.78) !important;
+      box-shadow:
+        -2px 0 8px rgba(0, 174, 255, 0.35),
+        2px 0 8px rgba(168, 85, 247, 0.30),
+        0 8px 24px rgba(0, 0, 0, 0.22),
+        inset 0 2px 3px rgba(255, 255, 255, 0.88),
+        inset 0 -2px 4px rgba(56, 189, 248, 0.26),
+        inset 2px 0 3px rgba(59, 130, 246, 0.25),
+        inset -2px 0 3px rgba(244, 114, 182, 0.22) !important;
+    }
+
+    #dockSlidingPill.dock-dragging {
+      transition: transform 0.04s linear, width 0.16s ease, box-shadow 0.16s ease !important;
+    }
+
+    /* Mục Trang chủ & Tệp tin */
+    .dock-item {
+      position: relative;
+      z-index: 10;
+      min-width: 78px;
+      padding: 5px 14px;
+      border-radius: 9999px;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .dock-item:active { transform: scale(0.93); }
+
+    .dock-item-icon {
+      width: 19px;
+      height: 19px;
+      object-fit: contain;
+      pointer-events: none;
+      -webkit-user-drag: none;
+      transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease, filter 0.2s ease;
+    }
+    .dock-item.is-active .dock-item-icon {
+      transform: scale(1.08);
+      opacity: 1;
+      filter: drop-shadow(0 2px 5px rgba(10, 132, 255, 0.30));
+    }
+    .dock-item:not(.is-active) .dock-item-icon { opacity: 0.72; }
+
+    .dock-item-label {
+      font-size: 10.5px;
+      line-height: 1.1;
+      transition: color 0.2s ease;
+    }
+    .dock-item.is-active .dock-item-label { color: #007AFF; font-weight: 800; }
+    html.dark .dock-item.is-active .dock-item-label { color: #38bdf8; }
+    html.dark .dock-item:not(.is-active) .dock-item-label { color: #ffffff; font-weight: 600; }
+    html:not(.dark) .dock-item:not(.is-active) .dock-item-label { color: #09090b; font-weight: 600; }
+
+    /* Thanh kính lúp tìm kiếm tròn bên phải */
+    .dock-search-circle {
+      width: 48px;
+      height: 48px;
+      border-radius: 9999px;
+      padding: 0;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    html.dark .dock-search-circle { color: #ffffff; }
+    html:not(.dark) .dock-search-circle { color: #09090b; }
+    .dock-search-circle:hover { transform: scale(1.06); }
+    .dock-search-circle:active { transform: scale(0.92); }
+    .dock-search-circle svg { width: 20px; height: 20px; }
+
+    /* Ô tìm kiếm bật ra khi bấm kính lúp */
+    #floatingSearchPanel {
+      position: fixed;
+      bottom: calc(76px + env(safe-area-inset-bottom));
+      left: 0;
+      right: 0;
+      z-index: 9989;
+      padding: 0 16px;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(10px) scale(0.97);
+      transition: opacity 0.24s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #floatingSearchPanel.is-open {
+      pointer-events: auto;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    .floating-search-align {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .floating-search-box {
+      width: 100%;
+      max-width: 340px;
+      border-radius: 26px;
+      padding: 10px;
+      backdrop-filter: blur(28px) saturate(210%);
+      -webkit-backdrop-filter: blur(28px) saturate(210%);
+    }
+    html.dark .floating-search-box {
+      color: #ffffff;
+      background: rgba(24, 24, 28, 0.64);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.22);
+    }
+    html:not(.dark) .floating-search-box {
+      color: #09090b;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.94);
+      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.12), inset 0 1px 2px #fff;
+    }
+    .floating-search-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 9999px;
+      background: rgba(128, 128, 128, 0.12);
+    }
+    .floating-search-input-row input {
+      width: 100%;
+      border: none;
+      background: transparent;
+      outline: none;
+      font-size: 12px;
+      font-weight: 600;
+      color: inherit;
+    }
+    .floating-search-close {
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-weight: 800;
+      font-size: 13px;
+      cursor: pointer;
+      opacity: 0.7;
+    }
+    .floating-search-close:hover { opacity: 1; }
+  </style>
+</head>
+<body>
+
+  <!-- Hộp tìm kiếm mở ra khi bấm nút kính lúp -->
+  <div id="floatingSearchPanel" aria-hidden="true">
+    <div class="floating-search-align">
+      <div class="floating-search-box">
+        <div class="floating-search-input-row">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17.5 11a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0z"/>
+          </svg>
+          <input id="quickSpotlightInput" type="text" placeholder="Tìm kiếm tệp tin..." oninput="handleQuickSearchInput(this.value)">
+          <button type="button" class="floating-search-close" aria-label="Đóng" onclick="closeFloatingSearch()">✕</button>
+        </div>
+        <div id="quickSearchResults"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hai thanh dưới: Dock trái (Trang chủ / Tệp tin) + Kính lúp phải -->
+  <div class="tami-bottom-bar-wrap">
+    <div class="tami-bottom-bar-inner">
+
+      <div id="bottomDockContainer" class="liquid-dock-shell">
+        <div id="dockSlidingPill"></div>
+
+        <button type="button" data-dock-tab="home" class="dock-item is-active">
+          <img src="https://i.ibb.co/TxdYqMhx/home-icon-transparent-static.png" alt="Trang chủ" class="dock-item-icon">
+          <span class="dock-item-label">Trang chủ</span>
+        </button>
+
+        <button type="button" data-dock-tab="files" class="dock-item">
+          <img src="https://i.ibb.co/9kYpSRfK/folder-icon-static-clean.png" alt="Tệp tin" class="dock-item-icon">
+          <span class="dock-item-label">Tệp tin</span>
+        </button>
+      </div>
+
+      <button type="button" id="bottomSearchBtn" class="liquid-dock-shell dock-search-circle" onclick="toggleFloatingSearch()" title="Tìm kiếm" aria-label="Tìm kiếm">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17.5 11a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0z"/>
+        </svg>
+      </button>
+
+    </div>
+  </div>
+
+  <script>
+    const dockContainer = document.getElementById('bottomDockContainer');
+    const dockPill = document.getElementById('dockSlidingPill');
+    const dockItems = Array.from(document.querySelectorAll('.dock-item'));
+    let isPointerDownDock = false;
+    let isDraggingDock = false;
+    let dockStartX = 0;
+    let currentActiveTab = 'home';
+    let lensPulseTimer = null;
+
+    function onDockTabChange(tabName) {
+      currentActiveTab = tabName;
+      window.dispatchEvent(new CustomEvent('dockTabChange', { detail: { tab: tabName } }));
+    }
+
+    function triggerLensPulse() {
+      dockPill.classList.add('dock-lens-active');
+      clearTimeout(lensPulseTimer);
+      lensPulseTimer = setTimeout(() => {
+        if (!isDraggingDock) dockPill.classList.remove('dock-lens-active');
+      }, 380);
+    }
+
+    function moveDockPill(target, withLensPulse = false) {
+      if (!target || !dockPill) return;
+      if (withLensPulse) triggerLensPulse();
+      dockPill.style.width = `${target.offsetWidth}px`;
+      dockPill.style.transform = `translateX(${target.offsetLeft}px)`;
+      dockItems.forEach(it => it.classList.toggle('is-active', it === target));
+    }
+
+    function selectDockTab(name) {
+      const target = dockItems.find(it => it.getAttribute('data-dock-tab') === name);
+      if (target) {
+        moveDockPill(target, true);
+        if (name !== currentActiveTab) onDockTabChange(name);
+      }
+    }
+
+    dockItems.forEach(item => {
+      item.addEventListener('click', () => {
+        const tabName = item.getAttribute('data-dock-tab');
+        moveDockPill(item, true);
+        if (tabName !== currentActiveTab) onDockTabChange(tabName);
+      });
+    });
+
+    dockContainer.addEventListener('pointerdown', (e) => {
+      isPointerDownDock = true;
+      isDraggingDock = false;
+      dockStartX = e.clientX;
+      dockContainer.classList.add('dock-expanded');
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!isPointerDownDock) return;
+
+      if (!isDraggingDock && Math.abs(e.clientX - dockStartX) > 6) {
+        isDraggingDock = true;
+        dockPill.classList.add('dock-lens-active', 'dock-dragging');
+      }
+      if (!isDraggingDock) return;
+
+      const rect = dockContainer.getBoundingClientRect();
+      const first = dockItems[0];
+      const last = dockItems[dockItems.length - 1];
+      const minLeft = first.offsetLeft;
+      const maxLeft = last.offsetLeft;
+      const pillWidth = dockPill.offsetWidth || first.offsetWidth;
+
+      let targetLeft = (e.clientX - rect.left) - (pillWidth / 2);
+      targetLeft = Math.max(minLeft, Math.min(maxLeft, targetLeft));
+
+      dockPill.style.width = `${pillWidth}px`;
+      dockPill.style.transform = `translateX(${targetLeft}px) scale(1.06)`;
+
+      const pillCenter = targetLeft + pillWidth / 2;
+      let nearest = dockItems[0];
+      let bestDist = Infinity;
+      dockItems.forEach(it => {
+        const itCenter = it.offsetLeft + it.offsetWidth / 2;
+        const dist = Math.abs(pillCenter - itCenter);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = it;
+        }
+      });
+
+      if (nearest) {
+        dockItems.forEach(it => it.classList.toggle('is-active', it === nearest));
+        const tabName = nearest.getAttribute('data-dock-tab');
+        if (tabName !== currentActiveTab) onDockTabChange(tabName);
+      }
+    });
+
+    function releaseDockDrag() {
+      if (!isPointerDownDock) return;
+      const wasDragging = isDraggingDock;
+      isPointerDownDock = false;
+      isDraggingDock = false;
+      dockContainer.classList.remove('dock-expanded');
+      dockPill.classList.remove('dock-dragging');
+
+      if (wasDragging) {
+        dockPill.classList.remove('dock-lens-active');
+        const activeItem = dockItems.find(it => it.getAttribute('data-dock-tab') === currentActiveTab) || dockItems[0];
+        moveDockPill(activeItem, false);
+      }
+    }
+
+    window.addEventListener('pointerup', releaseDockDrag);
+    window.addEventListener('pointercancel', releaseDockDrag);
+
+    function toggleFloatingSearch() {
+      const panel = document.getElementById('floatingSearchPanel');
+      const input = document.getElementById('quickSpotlightInput');
+      const isOpen = panel.classList.contains('is-open');
+      if (isOpen) {
+        closeFloatingSearch();
+      } else {
+        panel.classList.add('is-open');
+        panel.setAttribute('aria-hidden', 'false');
+        setTimeout(() => input && input.focus(), 50);
+      }
+    }
+
+    function closeFloatingSearch() {
+      const panel = document.getElementById('floatingSearchPanel');
+      panel.classList.remove('is-open');
+      panel.setAttribute('aria-hidden', 'true');
+    }
+
+    function handleQuickSearchInput(query) {
+      window.dispatchEvent(new CustomEvent('dockSearchInput', { detail: { query: (query || '').trim() } }));
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeFloatingSearch();
+    });
+
+    function syncDockPill() {
+      const activeItem = dockItems.find(it => it.getAttribute('data-dock-tab') === currentActiveTab) || dockItems[0];
+      moveDockPill(activeItem, false);
+    }
+
+    window.addEventListener('DOMContentLoaded', syncDockPill);
+    window.addEventListener('resize', syncDockPill);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(syncDockPill);
+    }
+  </script>
+</body>
+</html>

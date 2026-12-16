@@ -1,0 +1,12 @@
+{
+  "name": "Tami Chat",
+  "description": "TAMI — Nền tảng mạng xã hội và nhắn tin cộng đồng với giao diện Liquid Glass.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

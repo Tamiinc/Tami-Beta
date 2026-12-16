@@ -1,0 +1,543 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account document storing identity and settings for Tami Chat members",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth user unique identifier"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the user",
+          "maxLength": 100
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique username handle in lowercase",
+          "maxLength": 50,
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User primary email address (private)"
+        },
+        "bio": {
+          "type": "string",
+          "description": "User short bio or status",
+          "maxLength": 500
+        },
+        "location": {
+          "type": "string",
+          "description": "User city or region",
+          "maxLength": 100
+        },
+        "roleLabel": {
+          "type": "string",
+          "description": "Display role badge label",
+          "maxLength": 60
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "URL to avatar profile image"
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "URL to profile cover banner image"
+        },
+        "avatarStoragePath": {
+          "type": "string",
+          "description": "Cloudinary (cloudinary:<public_id>) or Firebase Storage path of current avatar for clean old-asset replacement"
+        },
+        "coverStoragePath": {
+          "type": "string",
+          "description": "Cloudinary (cloudinary:<public_id>) or Firebase Storage path of current cover banner for clean old-asset replacement"
+        },
+        "customBackgroundUrl": {
+          "type": "string",
+          "description": "URL to custom profile background image (ảnh nền riêng)"
+        },
+        "customBackgroundStoragePath": {
+          "type": "string",
+          "description": "Firebase Storage or server storage path of custom profile background image"
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["unverified", "pending", "verified", "rejected"]
+        },
+        "verificationType": {
+          "type": "string",
+          "enum": ["personal", "business"]
+        },
+        "verifiedAtMs": { "type": "number" },
+        "businessLegalName": { "type": "string" },
+        "allowEmailSearch": {
+          "type": "boolean",
+          "description": "Whether account owner opts into email lookup"
+        },
+        "showLastSeen": {
+          "type": "boolean",
+          "description": "Whether online/last-seen status is visible"
+        },
+        "presencePrivacy": {
+          "type": "string",
+          "enum": ["everyone", "followers", "nobody"],
+          "description": "Granular presence visibility control"
+        },
+        "phone": { "type": "string", "maxLength": 30 },
+        "showPhoneTo": {
+          "type": "string",
+          "enum": ["everyone", "followers", "nobody"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "description": "Date string when user joined (MM/YYYY)"
+        },
+        "postsCount": {
+          "type": "number",
+          "description": "Total posts created"
+        },
+        "followersCount": {
+          "type": "number",
+          "description": "Total followers count"
+        },
+        "followingCount": {
+          "type": "number",
+          "description": "Total following count"
+        },
+        "account_id": {
+          "type": "string",
+          "description": "Authoritative account identifier"
+        },
+        "account_status": {
+          "type": "string",
+          "enum": ["active", "deactivated", "deletion_pending", "deletion_processing", "deleted"],
+          "description": "Server-controlled account lifecycle status"
+        },
+        "deactivated_at": { "type": ["string", "null"], "format": "date-time" },
+        "deletion_requested_at": { "type": ["string", "null"], "format": "date-time" },
+        "deletion_scheduled_at": { "type": ["string", "null"], "format": "date-time" },
+        "deletion_completed_at": { "type": ["string", "null"], "format": "date-time" },
+        "recovery_deadline": { "type": ["string", "null"], "format": "date-time" },
+        "email_verified": { "type": "boolean" },
+        "sessionRevokedAtMs": { "type": ["number", "null"] },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "username"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Sanitized public profile lookup document without raw private email exposure",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 50 },
+        "avatarUrl": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "customBackgroundUrl": { "type": "string", "description": "URL to custom profile background image" },
+        "presencePrivacy": { "type": "string", "enum": ["everyone", "followers", "nobody"] },
+        "publicPhone": { "type": ["string", "null"], "maxLength": 30 },
+        "showPhoneTo": { "type": "string", "enum": ["everyone", "followers", "nobody"] },
+        "verificationStatus": { "type": "string" },
+        "verificationType": { "type": "string" },
+        "verifiedAtMs": { "type": "number" },
+        "businessLegalName": { "type": "string" },
+        "allowEmailSearch": { "type": "boolean" },
+        "searchableEmail": { "type": "string" },
+        "searchTokens": { "type": "array", "items": { "type": "string" } },
+        "account_status": {
+          "type": "string",
+          "enum": ["active", "deactivated", "deletion_pending", "deletion_processing", "deleted"]
+        }
+      },
+      "required": ["uid", "name", "username"]
+    },
+    "AccountOtp": {
+      "title": "AccountOtp",
+      "description": "Backend-only hashed OTP verification challenge for account deactivation, deletion, reactivation, and recovery",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "purpose": {
+          "type": "string",
+          "enum": ["deactivate", "delete_permanent", "reactivate", "recover_delete"]
+        },
+        "email": { "type": "string", "format": "email" },
+        "otp_hash": { "type": "string" },
+        "otp_salt": { "type": "string" },
+        "attempts": { "type": "number" },
+        "max_attempts": { "type": "number" },
+        "resend_count": { "type": "number" },
+        "used": { "type": "boolean" },
+        "expires_at_ms": { "type": "number" },
+        "created_at_ms": { "type": "number" }
+      },
+      "required": ["uid", "purpose", "email", "otp_hash", "otp_salt", "expires_at_ms"]
+    },
+    "AccountAuditLog": {
+      "title": "AccountAuditLog",
+      "description": "Backend-only immutable audit trail for account deactivation, deletion scheduling, recovery, and permanent purge",
+      "type": "object",
+      "properties": {
+        "account_id": { "type": "string" },
+        "action": { "type": "string" },
+        "previous_status": { "type": "string" },
+        "next_status": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "created_at_ms": { "type": "number" }
+      },
+      "required": ["account_id", "action", "previous_status", "next_status", "created_at_ms"]
+    },
+    "ContactAlias": {
+      "title": "ContactAlias",
+      "description": "Strictly private per-owner contact nickname never visible to the target user",
+      "type": "object",
+      "properties": {
+        "contactUid": { "type": "string" },
+        "alias": { "type": "string", "maxLength": 80 },
+        "originalName": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["contactUid", "alias", "createdAtMs", "updatedAtMs"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Unidirectional user block record enforced on presence and calls",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string" },
+        "blockedId": { "type": "string" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["blockerId", "blockedId", "createdAtMs"]
+    },
+    "GroupAuditLog": {
+      "title": "GroupAuditLog",
+      "description": "Immutable admin/manager audit trail for group and community actions",
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["group", "community"] },
+        "actorUid": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["success", "denied"] },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["targetId", "targetType", "actorUid", "action", "outcome", "createdAtMs"]
+    },
+    "Community": {
+      "title": "Community",
+      "description": "Persistent community container with scoped leadership and linked sub-groups",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "slug": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "roles": { "type": "object" },
+        "memberIds": { "type": "array", "items": { "type": "string" } },
+        "subGroupIds": { "type": "array", "items": { "type": "string" } },
+        "requireApproval": { "type": "boolean" },
+        "rules": { "type": "string" }
+      },
+      "required": ["name", "slug", "ownerId"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Uploaded file metadata linking Cloudinary (cloudinary:<public_id>) or Firebase Storage paths to owners",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "size": { "type": "number" },
+        "storagePath": { "type": "string" },
+        "url": { "type": "string" },
+        "targetType": {
+          "type": "string",
+          "enum": ["post", "video", "avatar", "cover", "wallpaper", "chat", "cloud", "verification_doc"]
+        },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["ownerId", "name", "mimeType", "size", "storagePath", "url", "targetType", "createdAtMs"]
+    },
+    "AiSchedule": {
+      "title": "AiSchedule",
+      "description": "User reminder / schedule record created and managed by AI Assistant tools",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "title": { "type": "string" },
+        "dueAtIso": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["uid", "title", "status", "createdAtMs"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "Admin-registered verification request with SHA-256 activation code hash, QR metadata, lifecycle fields, and authorized approval workflow",
+      "type": "object",
+      "properties": {
+        "activationId": { "type": "string" },
+        "verification_id": { "type": "string" },
+        "account_id": { "type": ["string", "null"] },
+        "uid": { "type": ["string", "null"] },
+        "activation_code_hash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "activationCodeMasked": { "type": "string" },
+        "activationStatus": {
+          "type": "string",
+          "enum": ["PENDING", "ACTIVE", "EXPIRED", "REVOKED", "FAILED"]
+        },
+        "activationType": { "type": "string", "enum": ["personal", "business"] },
+        "verification_type": { "type": "string", "enum": ["personal", "business"] },
+        "verificationType": { "type": "string", "enum": ["personal", "business"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_activation",
+            "pending_approval",
+            "pending",
+            "approved",
+            "rejected",
+            "revoked",
+            "expired"
+          ]
+        },
+        "createdBy": { "type": "string" },
+        "createdByEmail": { "type": "string" },
+        "activatedBy": { "type": ["string", "null"] },
+        "activatedByEmail": { "type": ["string", "null"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "activated_at": { "type": ["string", "null"], "format": "date-time" },
+        "revoked_at": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "activatedAt": { "type": ["string", "null"], "format": "date-time" },
+        "qrJti": { "type": "string" },
+        "businessLegalName": { "type": ["string", "null"] },
+        "registrationNumber": { "type": ["string", "null"] },
+        "evidenceFiles": { "type": "array" },
+        "reviewerUid": { "type": ["string", "null"] },
+        "reviewerEmail": { "type": ["string", "null"] },
+        "reviewedAtMs": { "type": ["number", "null"] },
+        "failedAttempts": { "type": "number" },
+        "lastFailureReason": { "type": ["string", "null"] },
+        "lastFailedAtMs": { "type": ["number", "null"] },
+        "history": { "type": "array" }
+      },
+      "required": [
+        "activationId",
+        "verification_id",
+        "activation_code_hash",
+        "activationStatus",
+        "activationType",
+        "verification_type",
+        "status",
+        "createdBy",
+        "created_at",
+        "expires_at",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "ActivationCodeHash": {
+      "title": "ActivationCodeHash",
+      "description": "Atomic SHA-256 uniqueness lock and fast lookup index for server-registered activation codes",
+      "type": "object",
+      "properties": {
+        "activationId": { "type": "string" },
+        "codeHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "account_id": { "type": ["string", "null"] },
+        "activationStatus": {
+          "type": "string",
+          "enum": ["PENDING", "ACTIVE", "EXPIRED", "REVOKED", "FAILED"]
+        },
+        "activationType": { "type": "string", "enum": ["personal", "business"] },
+        "createdBy": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "activatedBy": { "type": ["string", "null"] },
+        "activatedAtMs": { "type": ["number", "null"] },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": [
+        "activationId",
+        "codeHash",
+        "activationStatus",
+        "activationType",
+        "createdBy",
+        "createdAtMs",
+        "expiresAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Social feed post with strict authorId == auth.uid and privacy scope",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorUsername": { "type": "string", "maxLength": 60 },
+        "authorAvatar": { "type": "string" },
+        "privacy": { "type": "string", "enum": ["public", "followers", "private"] },
+        "content": { "type": "string", "maxLength": 10000 },
+        "imageUrl": { "type": "string" },
+        "media": { "type": "array" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "isFeatured": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["authorId", "privacy", "content", "likesCount", "commentsCount", "sharesCount", "isFeatured"]
+    },
+    "ShortVideo": {
+      "title": "ShortVideo",
+      "description": "Short-form vertical video document with strict author ownership",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorUsername": { "type": "string", "maxLength": 60 },
+        "videoUrl": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "assetId": { "type": "string" },
+        "caption": { "type": "string", "maxLength": 2000 },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["authorId", "videoUrl", "caption", "likesCount", "commentsCount", "sharesCount"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time 1-1 and group chat message supporting attachments, file versioning, E2EE, polls, pins, and recall",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "content": { "type": "string", "maxLength": 10000 },
+        "createdAtMs": { "type": "number" },
+        "mediaUrl": { "type": "string" },
+        "mediaStoragePath": { "type": "string" },
+        "mediaName": { "type": "string", "maxLength": 200 },
+        "mediaSize": { "type": "number" },
+        "mediaMimeType": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["image", "video", "file", "audio", "sticker"] },
+        "mediaAssetId": { "type": "string" },
+        "fileVersion": { "type": "number" },
+        "isFileUpdated": { "type": "boolean" },
+        "fileUpdatedAtMs": { "type": "number" },
+        "fileUpdatedBy": { "type": "string" },
+        "previousFileVersions": { "type": "array" },
+        "isDeleted": { "type": "boolean" },
+        "deletedBy": { "type": "string" },
+        "deletedAtMs": { "type": "number" },
+        "editedAtMs": { "type": "number" },
+        "location": { "type": "object", "description": "Optional OpenStreetMap location coordinates and address" }
+      },
+      "required": ["senderId", "content", "createdAtMs"]
+    },
+    "TrackedDevice": {
+      "title": "TrackedDevice",
+      "description": "Signed-in device geolocation, real-time presence, remote lock, and remote logout state",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 120 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "deviceName": { "type": "string", "maxLength": 80 },
+        "platform": { "type": "string", "maxLength": 40 },
+        "browser": { "type": "string", "maxLength": 40 },
+        "os": { "type": "string", "maxLength": 40 },
+        "isOnline": { "type": "boolean" },
+        "pushSubscribed": { "type": "boolean" },
+        "ipAddress": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "locked", "lost", "logged_out"] },
+        "lostMessage": { "type": "string", "maxLength": 240 },
+        "lockedByUid": { "type": "string", "maxLength": 128 },
+        "lockedByDeviceId": { "type": "string", "maxLength": 120 },
+        "lockedByDeviceName": { "type": "string", "maxLength": 80 },
+        "lockedAtMs": { "type": "number" },
+        "location": { "type": "object" },
+        "lastSeenAtMs": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["deviceId", "uid", "deviceName", "status", "updatedAtMs"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile documents keyed by Firebase Auth UID"
+    },
+    "/users/{userId}/contact_aliases/{contactUid}": {
+      "schema": { "$ref": "#/entities/ContactAlias" },
+      "description": "Strictly private per-owner contact nickname overrides"
+    },
+    "/users/{userId}/ai_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/AiSchedule" },
+      "description": "Owner-only AI scheduled reminders"
+    },
+    "/users/{userId}/tracked_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/TrackedDevice" },
+      "description": "Owner-only tracked devices for real-time OpenStreetMap location, remote lock, and remote logout"
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "User block entries keyed by {blockerId}_{blockedId}"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Encrypted/standard messages & versioned file attachments scoped to conversation participants"
+    },
+    "/communities/{communityId}": {
+      "schema": { "$ref": "#/entities/Community" },
+      "description": "Persistent communities with scoped leadership and linked sub-groups"
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Sanitized public profile index for search and peer discovery"
+    },
+    "/media_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Uploaded file metadata records linked to Storage paths"
+    },
+    "/verification_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "Admin-issued Personal QR & Business dossier verification requests with audit history"
+    },
+    "/activation_code_hashes/{codeHash}": {
+      "schema": { "$ref": "#/entities/ActivationCodeHash" },
+      "description": "Atomic SHA-256 uniqueness lock & O(1) lookup index preventing duplicate codes and concurrent activation races"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Social feed posts with public/followers/private privacy enforcement"
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/ShortVideo" },
+      "description": "Short-form vertical videos uploaded to Firebase Storage"
+    },
+    "/account_otps/{otpId}": {
+      "schema": { "$ref": "#/entities/AccountOtp" },
+      "description": "Backend-only hashed OTP verification records (never client accessible)"
+    },
+    "/account_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AccountAuditLog" },
+      "description": "Backend-only immutable account lifecycle audit logs"
+    }
+  }
+}
