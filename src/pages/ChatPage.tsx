@@ -63,6 +63,8 @@ import {
   UserMinus,
   UserX,
   Users,
+  Volume2,
+  VolumeX,
   Wallpaper,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -94,6 +96,21 @@ import { ImageCropModal } from '@/src/components/media/ImageCropModal';
 import { ChatUtilityModal, type UtilityModalType } from '@/src/components/chat/ChatUtilityModal';
 import { OsmMapView } from '@/src/components/map/OsmMapView';
 import { TamiCloudWorkspace } from '@/src/components/cloud/TamiCloudWorkspace';
+import {
+  loadTamiAiMessages,
+  TAMI_AI_THREAD_ID,
+  TamiAiLogoImg,
+  TamiAiWorkspace,
+  type TamiAiMessage,
+} from '@/src/components/ai/TamiAiWorkspace';
+import {
+  analyzeMessageSafety,
+  getSafetyCategoryLabel,
+  loadMessageFilterSettings,
+  subscribeMessageFilterSettings,
+  type MessageFilterSettings,
+} from '@/src/lib/chat/messageSafetyFilter';
+import { chatTtsManager } from '@/src/lib/audio/chatTtsManager';
 
 const InternalFileViewer = lazy(() =>
   import('@/src/components/chat/InternalFileViewer').then((m) => ({
@@ -1107,6 +1124,13 @@ export function ChatPage() {
   const [isSending, setIsSending] = useState(false);
   const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
   const [keyboardOffsetPx, setKeyboardOffsetPx] = useState(0);
+  const [tamiAiMessages, setTamiAiMessages] = useState<TamiAiMessage[]>(() =>
+    loadTamiAiMessages(currentUser.id)
+  );
+
+  useEffect(() => {
+    setTamiAiMessages(loadTamiAiMessages(currentUser.id));
+  }, [currentUser.id]);
 
   // Resizable & collapsible left sidebar on desktop (lg+)
   // Defaults to original 1/3 width (33.333333%) unless manually adjusted by user
@@ -1378,6 +1402,13 @@ export function ChatPage() {
     progress: number;
   } | null>(null);
   const [recallingMessageIds, setRecallingMessageIds] = useState<Set<string>>(new Set());
+  const [msgFilterSettings, setMsgFilterSettings] = useState<MessageFilterSettings>(() =>
+    loadMessageFilterSettings()
+  );
+  const [revealedUnsafeIds, setRevealedUnsafeIds] = useState<Set<string>>(new Set());
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(() =>
+    chatTtsManager.getActiveMessageId()
+  );
 
   // Forward Modal State
   const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
@@ -1577,10 +1608,45 @@ export function ChatPage() {
     [regularConversations]
   );
 
+  const isTamiAiActive = activeConversationId === TAMI_AI_THREAD_ID;
+
   const activeConversation = useMemo(() => {
-    if (!activeConversationId) return null;
+    if (!activeConversationId || activeConversationId === TAMI_AI_THREAD_ID) return null;
     return conversations.find((c) => c.id === activeConversationId) ?? null;
   }, [conversations, activeConversationId]);
+
+  const showTamiAiSidebarEntry = useMemo(() => {
+    if (sidebarFilter === 'unread') return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return /tami|chat|trợ lý|tro ly|ai/.test(q);
+  }, [sidebarFilter, searchQuery]);
+
+  const tamiAiLastPreview = useMemo(() => {
+    const last = tamiAiMessages[tamiAiMessages.length - 1];
+    if (!last) {
+      return {
+        text: 'Xin chào, tôi là Tami Chat, tôi có thể giúp gì cho bạn?',
+        time: '',
+      };
+    }
+    const clean = last.text
+      .replace(/```[\s\S]*?```/g, '[Mã nguồn]')
+      .replace(/\$\$[\s\S]*?\$\$/g, '[Công thức]')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const prefix = last.role === 'user' ? 'Bạn: ' : '';
+    let time = '';
+    try {
+      time = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' }).format(
+        new Date(last.createdAtMs)
+      );
+    } catch {
+      time = '';
+    }
+    return { text: `${prefix}${clean}`, time };
+  }, [tamiAiMessages]);
 
   const isActiveLocked = isConversationLocked(activeConversation);
   const isActiveBlocked = isConversationAccessBlocked(activeConversation);
@@ -1600,7 +1666,9 @@ export function ChatPage() {
   // Dynamic window/tab title for Tami PC on desktop and laptop computers
   useEffect(() => {
     if (isDesktop) {
-      if (activeConversation && activeDisplayName) {
+      if (isTamiAiActive) {
+        document.title = 'Tami Chat · Tami PC';
+      } else if (activeConversation && activeDisplayName) {
         document.title = `${activeDisplayName} · Tami PC`;
       } else {
         document.title = `${dict.tamiPc.welcomeTitle} — Tami PC`;
@@ -1608,7 +1676,7 @@ export function ChatPage() {
     } else {
       document.title = 'Tami Chat™';
     }
-  }, [isDesktop, activeConversation, activeDisplayName, dict.tamiPc.welcomeTitle]);
+  }, [isDesktop, isTamiAiActive, activeConversation, activeDisplayName, dict.tamiPc.welcomeTitle]);
 
   const isPeerBlocked = Boolean(activePeerUid && isUserBlocked(activePeerUid));
   const isPeerFollower = Boolean(activePeerUid && followingIds.includes(activePeerUid));
@@ -1847,6 +1915,29 @@ export function ChatPage() {
     return { name: resolveDisplayName(uid, 'Thành viên') };
   };
 
+  const handleSelectTamiAi = () => {
+    if (isDesktop && activeConversationId === TAMI_AI_THREAD_ID) {
+      setActiveConversationId('');
+      setContactInfoOpen(false);
+      setMessageSearchOpen(false);
+      return;
+    }
+    if (activeConversation?.id) {
+      void clearTypingSignal(activeConversation.id, currentUser.id);
+    }
+    setActiveConversationId(TAMI_AI_THREAD_ID);
+    setMobileShowThread(true);
+    setContactInfoOpen(false);
+    setReplyTo(null);
+    setEditingMessageTarget(null);
+    setMessageInput('');
+    setMessageSearchOpen(false);
+    setReactionDetailMsgId(null);
+    setOpenReactionMsgId(null);
+    setContextMenuTarget(null);
+    setViewerFile(null);
+  };
+
   const handleSelectThread = (conv: ChatConversation) => {
     // On desktop, clicking active thread toggles it back to Tami PC Welcome Screen
     if (isDesktop && activeConversationId === conv.id) {
@@ -1952,6 +2043,24 @@ export function ChatPage() {
   const closeDocumentPreview = () => {
     setViewerFile(null);
   };
+
+  useEffect(() => {
+    const unsubFilter = subscribeMessageFilterSettings((next) => {
+      setMsgFilterSettings(next);
+    });
+    const unsubTts = chatTtsManager.subscribe((activeId) => {
+      setSpeakingMsgId(activeId);
+    });
+    return () => {
+      unsubFilter();
+      unsubTts();
+      chatTtsManager.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    chatTtsManager.stop();
+  }, [activeConversation?.id]);
 
   useEffect(() => {
     if (!contextMenuTarget && !convContextMenu) return;
@@ -3111,6 +3220,45 @@ export function ChatPage() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2 pb-24">
+            {/* Fixed System Tami Chat Entry (Always Pinned at Top) */}
+            {showTamiAiSidebarEntry && (
+              <button
+                type="button"
+                onClick={handleSelectTamiAi}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                className={`w-full p-3 rounded-2xl flex items-center gap-3 text-left transition-all duration-150 active:scale-[0.985] min-h-[68px] border select-none touch-manipulation ${
+                  isTamiAiActive
+                    ? 'bg-black/90 border-[#22C55E]/60 shadow-[0_6px_20px_rgba(34,197,94,0.20)] ring-1 ring-white/10'
+                    : 'bg-[#090B0F]/88 hover:bg-black/95 border-white/[0.10] hover:border-white/22'
+                }`}
+              >
+                <div className="relative shrink-0 w-11 h-11 rounded-full overflow-hidden bg-[#0F1118] border border-white/20 shadow-md flex items-center justify-center">
+                  <TamiAiLogoImg className="w-full h-full" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-white truncate flex items-center gap-1.5">
+                      <span className="truncate">Tami Chat</span>
+                      <Pin
+                        strokeWidth={TAMI_ICON_STROKE}
+                        className="w-3.5 h-3.5 text-[#4ADE80] shrink-0"
+                        aria-label="Ghim cố định"
+                      />
+                    </span>
+                    <span className="text-[11px] text-[#9BA3B4] tabular-nums shrink-0 font-medium">
+                      {tamiAiLastPreview.time}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#B8BFD0] truncate mt-1">
+                    {tamiAiLastPreview.text}
+                  </p>
+                </div>
+              </button>
+            )}
+
             {filteredConversations.length === 0 &&
             !directoryLoading &&
             directoryMatches.length === 0 ? (
@@ -3524,7 +3672,7 @@ export function ChatPage() {
           }`}
         >
           <div className="flex-1 min-w-0 h-full min-h-0 flex flex-col relative">
-          {isLgSplit && isSidebarCollapsed && !activeConversation && (
+          {isLgSplit && isSidebarCollapsed && !activeConversation && !isTamiAiActive && (
             <button
               type="button"
               onClick={() => toggleSidebarCollapsed(false)}
@@ -3536,7 +3684,16 @@ export function ChatPage() {
               <span>Danh sách tin nhắn</span>
             </button>
           )}
-          {activeConversation ? (
+          {isTamiAiActive ? (
+            <TamiAiWorkspace
+              userId={currentUser.id}
+              isSidebarCollapsed={isLgSplit && isSidebarCollapsed}
+              onExpandSidebar={() => toggleSidebarCollapsed(false)}
+              onBackMobile={() => setMobileShowThread(false)}
+              onMessagesChange={setTamiAiMessages}
+              onToast={pushToast}
+            />
+          ) : activeConversation ? (
             isTamiCloudConversation(activeConversation.id) ? (
               <TamiCloudWorkspace
                 isSidebarCollapsed={isLgSplit && isSidebarCollapsed}
@@ -3920,6 +4077,33 @@ export function ChatPage() {
                     const totalPollVotes = msg.poll
                       ? msg.poll.options.reduce((sum, opt) => sum + (opt.voterIds?.length || 0), 0)
                       : 0;
+                    const safetyInfo =
+                      !msg.isDeleted &&
+                      !msg.poll &&
+                      !msg.location &&
+                      !msg.callEvent &&
+                      msgFilterSettings.enabled &&
+                      Boolean(msg.content?.trim())
+                        ? analyzeMessageSafety(msg.content || '')
+                        : null;
+                    const isUnsafeFlagged = Boolean(safetyInfo?.isUnsafe);
+                    const isUnsafeRevealed = revealedUnsafeIds.has(msg.id);
+                    const isHiddenByFilter =
+                      isUnsafeFlagged && msgFilterSettings.mode === 'hide' && !isUnsafeRevealed;
+                    const isMaskedByFilter =
+                      isUnsafeFlagged && msgFilterSettings.mode === 'mask' && !isUnsafeRevealed;
+                    const displayedMessageText = isMaskedByFilter
+                      ? safetyInfo!.maskedText
+                      : msg.content;
+                    const canSpeakText = Boolean(
+                      !msg.isDeleted &&
+                        !msg.poll &&
+                        !msg.location &&
+                        !msg.callEvent &&
+                        msg.content?.trim() &&
+                        !isHiddenByFilter
+                    );
+                    const isCurrentlySpeaking = speakingMsgId === msg.id;
 
                     return (
                       <React.Fragment key={msg.id}>
@@ -4278,9 +4462,71 @@ export function ChatPage() {
                                   )}
 
                                   {msg.content && !msg.poll && !msg.location && (
-                                    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                                      {msg.content}
-                                    </p>
+                                    isHiddenByFilter ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setRevealedUnsafeIds((prev) => {
+                                            const next = new Set(prev);
+                                            next.add(msg.id);
+                                            return next;
+                                          });
+                                        }}
+                                        className="flex items-center gap-2 text-left text-xs opacity-90 hover:opacity-100 py-0.5"
+                                      >
+                                        <EyeOff strokeWidth={TAMI_ICON_STROKE} className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                                        <span className="leading-snug">
+                                          <span className="font-semibold block">
+                                            Tin nhắn đã được ẩn để đảm bảo an toàn
+                                          </span>
+                                          <span className="text-[11px] opacity-75">
+                                            {safetyInfo?.categories
+                                              .map((c) => getSafetyCategoryLabel(c))
+                                              .join(' · ')}{' '}
+                                            · Chạm để xem
+                                          </span>
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <div className="space-y-1">
+                                        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                          {displayedMessageText}
+                                        </p>
+                                        {isUnsafeFlagged && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setRevealedUnsafeIds((prev) => {
+                                                const next = new Set(prev);
+                                                if (next.has(msg.id)) {
+                                                  next.delete(msg.id);
+                                                } else {
+                                                  next.add(msg.id);
+                                                }
+                                                return next;
+                                              });
+                                            }}
+                                            className="inline-flex items-center gap-1 text-[10px] font-semibold opacity-75 hover:opacity-100 underline underline-offset-2"
+                                          >
+                                            {isUnsafeRevealed ? (
+                                              <>
+                                                <EyeOff strokeWidth={TAMI_ICON_STROKE} className="w-2.5 h-2.5" />
+                                                <span>Ẩn lại nội dung nhạy cảm</span>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Eye strokeWidth={TAMI_ICON_STROKE} className="w-2.5 h-2.5" />
+                                                <span>
+                                                  Đã che {safetyInfo?.matchedCount || 1} từ nhạy cảm · Xem gốc
+                                                </span>
+                                              </>
+                                            )}
+                                          </button>
+                                        )}
+                                      </div>
+                                    )
                                   )}
                                 </>
                               )}
@@ -4416,6 +4662,34 @@ export function ChatPage() {
                                 </span>
                               )}
                               <span>{msg.createdAt}</span>
+                              {canSpeakText && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    chatTtsManager.speak(
+                                      msg.id,
+                                      isMaskedByFilter ? safetyInfo!.maskedText : msg.content || '',
+                                      {
+                                        onError: (reason) => pushToast(reason, 'warning'),
+                                      }
+                                    );
+                                  }}
+                                  aria-label={isCurrentlySpeaking ? 'Dừng đọc tin nhắn' : 'Đọc tin nhắn bằng giọng nói'}
+                                  title={isCurrentlySpeaking ? 'Dừng đọc' : 'Nghe tin nhắn'}
+                                  className={`ml-0.5 inline-flex items-center gap-0.5 rounded px-1 py-0.5 transition-colors ${
+                                    isCurrentlySpeaking
+                                      ? 'text-[#4ADE80]'
+                                      : 'opacity-65 hover:opacity-100 hover:text-white'
+                                  }`}
+                                >
+                                  {isCurrentlySpeaking ? (
+                                    <VolumeX strokeWidth={TAMI_ICON_STROKE} className="w-3 h-3" />
+                                  ) : (
+                                    <Volume2 strokeWidth={TAMI_ICON_STROKE} className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
                               {msg.isOwn && (
                                 <>
                                   {msg.status === 'sending' && (
@@ -4508,10 +4782,10 @@ export function ChatPage() {
                 )}
               </div>
 
-              {/* Composer Area - Pure Dark Mode, Pinned flush to bottom edge */}
+              {/* Minimalist Floating Composer Area — Zero background slab, clean floating input capsule */}
               <div
                 style={keyboardOffsetPx > 0 ? { paddingBottom: `${keyboardOffsetPx + 8}px` } : undefined}
-                className="shrink-0 relative z-30 px-2.5 sm:px-4 pb-[max(12px,env(safe-area-inset-bottom,0px))] sm:pb-3.5 pt-2.5 space-y-2 bg-[#12151E]/78 backdrop-blur-md border-t border-white/[0.08]"
+                className="shrink-0 relative z-30 px-2.5 sm:px-4 pb-[max(12px,env(safe-area-inset-bottom,0px))] sm:pb-3.5 pt-1.5 space-y-2 bg-transparent border-0 pointer-events-none [&>*]:pointer-events-auto"
               >
                 {/* Emoji & Custom SVG Sticker Popover */}
                 {pickerOpen && (
@@ -4630,7 +4904,7 @@ export function ChatPage() {
 
                 {/* Edit Message Banner */}
                 {editingMessageTarget && (
-                  <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-white/[0.06] border border-white/[0.10] text-xs">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl bg-[#161A25]/82 backdrop-blur-xl border border-white/[0.12] shadow-lg text-xs">
                     <div className="min-w-0 border-l-2 border-[#4ADE80] pl-2.5">
                       <p className="font-bold text-[#4ADE80] truncate inline-flex items-center gap-1.5">
                         <Pencil strokeWidth={TAMI_ICON_STROKE} className="w-3 h-3 shrink-0" />
@@ -4653,7 +4927,7 @@ export function ChatPage() {
 
                 {/* Reply Banner */}
                 {replyTo && !editingMessageTarget && (
-                  <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl bg-[#161A25]/82 backdrop-blur-xl border border-white/[0.12] shadow-lg text-xs">
                     <div className="min-w-0 border-l-2 border-[#22C55E] pl-2.5">
                       <p className="font-bold text-[#4ADE80] truncate">
                         Đang trả lời {replyTo.senderName}
@@ -5022,9 +5296,9 @@ export function ChatPage() {
                     />
 
                     {/* Unified Attach Menu (Documents, Media, Poll, AI Assistant) */}
-                    <div ref={attachMenuRef} className="relative shrink-0">
+                    <div ref={attachMenuRef} className="relative flex-1 min-w-0">
                       {attachMenuOpen && (
-                        <div className="absolute bottom-14 left-0 z-40 w-60 rounded-2xl tami-glass-strong border border-[var(--tami-glass-specular)] shadow-2xl p-1.5 space-y-1">
+                        <div className="absolute bottom-full mb-2.5 left-0 z-40 w-60 rounded-2xl tami-glass-strong border border-[var(--tami-glass-specular)] shadow-2xl p-1.5 space-y-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -5133,6 +5407,8 @@ export function ChatPage() {
                         </div>
                       )}
 
+                    {/* Minimalist Floating Single-Capsule Composer */}
+                    <div className="relative flex-1 min-w-0 flex items-center gap-0.5 px-1.5 py-1 rounded-[28px] bg-[#161A25]/82 border border-white/[0.14] focus-within:border-[#22C55E]/60 backdrop-blur-xl shadow-[0_8px_28px_-10px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.12)] transition-all duration-150">
                       <button
                         type="button"
                         onClick={() => {
@@ -5140,30 +5416,16 @@ export function ChatPage() {
                           setAttachMenuOpen((o) => !o);
                         }}
                         aria-label="Đính kèm tệp, ảnh hoặc video"
-                        title="Đính kèm tệp, ảnh, AI..."
-                        className={`p-2 bg-transparent border-0 rounded-none shrink-0 flex items-center justify-center transition-transform duration-150 active:scale-90 ${
+                        title="Đính kèm tệp, ảnh, vị trí, AI..."
+                        className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center transition-colors active:scale-90 ${
                           attachMenuOpen
-                            ? 'text-[#4ADE80]'
-                            : 'text-[#B8BFD0] hover:text-white'
+                            ? 'text-[#4ADE80] bg-white/[0.08]'
+                            : 'text-[#B8BFD0] hover:text-white hover:bg-white/[0.06]'
                         }`}
                       >
-                        <Plus strokeWidth={TAMI_ICON_STROKE} className="w-[22px] h-[22px]" />
+                        <Plus strokeWidth={TAMI_ICON_STROKE} className="w-[19px] h-[19px]" />
                       </button>
-                    </div>
 
-                    {/* Quick Photo/Video button (bare icon, zero circle/bg) */}
-                    <button
-                      type="button"
-                      onClick={() => imageFileInputRef.current?.click()}
-                      aria-label="Chọn ảnh hoặc video"
-                      title="Chọn ảnh hoặc video"
-                      className="p-2 bg-transparent border-0 rounded-none shrink-0 flex items-center justify-center active:scale-90 text-[#B8BFD0] hover:text-white transition-transform duration-150"
-                    >
-                      <ImageIcon strokeWidth={TAMI_ICON_STROKE} className="w-[21px] h-[21px]" />
-                    </button>
-
-                    {/* Liquid Glass Auto-Resizing Pill Input + Bare Inner Emoji/Sticker Trigger */}
-                    <div className="relative flex-1 min-w-0 flex items-center">
                       <textarea
                         ref={textareaRef}
                         rows={1}
@@ -5178,9 +5440,10 @@ export function ChatPage() {
                         }}
                         onKeyDown={handleTextareaKeyDown}
                         onPaste={handlePaste}
-                        placeholder={editingMessageTarget ? 'Nhập nội dung mới...' : 'Nhập tin nhắn...'}
-                        className="w-full min-h-[44px] max-h-[132px] py-2.5 pl-4 pr-10 rounded-[24px] bg-white/[0.07] hover:bg-white/[0.10] focus:bg-[#1B1F2D] border border-white/[0.12] focus:border-[#22C55E]/65 backdrop-blur-md text-sm text-[#F4F6FB] placeholder:text-[#7D8596] resize-none focus:outline-none transition-all duration-150 leading-relaxed shadow-sm"
+                        placeholder={editingMessageTarget ? 'Nhập nội dung mới...' : 'Nhắn tin...'}
+                        className="flex-1 min-w-0 min-h-[36px] max-h-[128px] py-1.5 px-1.5 bg-transparent border-0 text-[14px] text-[#F4F6FB] placeholder:text-[#8E96A8] resize-none focus:outline-none leading-snug"
                       />
+
                       <button
                         type="button"
                         onClick={() => {
@@ -5189,59 +5452,59 @@ export function ChatPage() {
                         }}
                         aria-label="Emoji và Sticker"
                         title="Emoji & Sticker"
-                        className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1 bg-transparent border-0 rounded-none flex items-center justify-center transition-colors ${
+                        className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center transition-colors active:scale-90 ${
                           pickerOpen
-                            ? 'text-[#4ADE80]'
-                            : 'text-[#8E96A8] hover:text-white'
+                            ? 'text-[#4ADE80] bg-white/[0.08]'
+                            : 'text-[#9BA3B4] hover:text-white hover:bg-white/[0.06]'
                         }`}
                       >
-                        <Smile strokeWidth={TAMI_ICON_STROKE} className="w-[19px] h-[19px]" />
+                        <Smile strokeWidth={TAMI_ICON_STROKE} className="w-[18px] h-[18px]" />
                       </button>
-                    </div>
 
-                    {/* Right Action: Bare Send/Save icon when active, Bare Voice Mic icon when empty */}
-                    {isSending || Boolean(messageInput.trim()) || pendingAttachments.length > 0 ? (
-                      <button
-                        type="submit"
-                        disabled={
-                          isSending || (!messageInput.trim() && pendingAttachments.length === 0)
-                        }
-                        aria-label={editingMessageTarget ? 'Lưu chỉnh sửa' : dict.chat.sendButton}
-                        title={editingMessageTarget ? 'Lưu chỉnh sửa' : dict.chat.sendButton}
-                        className="p-2 bg-transparent border-0 rounded-none shrink-0 flex items-center justify-center active:scale-90 text-[#22C55E] hover:text-[#4ADE80] cursor-pointer transition-transform duration-150 disabled:opacity-50"
-                      >
-                        {isSending ? (
-                          <TamiGradientSpinner size={18} />
-                        ) : editingMessageTarget ? (
-                          <Check strokeWidth={TAMI_ICON_STROKE} className="w-[21px] h-[21px]" />
-                        ) : (
-                          <svg
-                            viewBox="0 0 24 24"
-                            width="21"
-                            height="21"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="m22 2-7 20-4-9-9-4Z" />
-                            <path d="M22 2 11 13" />
-                          </svg>
-                        )}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void startVoiceRecording()}
-                        aria-label="Ghi âm tin nhắn thoại"
-                        title="Ghi âm tin nhắn thoại"
-                        className="p-2 bg-transparent border-0 rounded-none shrink-0 flex items-center justify-center active:scale-90 text-[#B8BFD0] hover:text-[#4ADE80] transition-transform duration-150"
-                      >
-                        <Mic strokeWidth={TAMI_ICON_STROKE} className="w-[21px] h-[21px]" />
-                      </button>
-                    )}
+                      {isSending || Boolean(messageInput.trim()) || pendingAttachments.length > 0 ? (
+                        <button
+                          type="submit"
+                          disabled={
+                            isSending || (!messageInput.trim() && pendingAttachments.length === 0)
+                          }
+                          aria-label={editingMessageTarget ? 'Lưu chỉnh sửa' : dict.chat.sendButton}
+                          title={editingMessageTarget ? 'Lưu chỉnh sửa' : dict.chat.sendButton}
+                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center active:scale-90 bg-[#16A34A] hover:bg-[#22C55E] text-white cursor-pointer transition-all duration-150 disabled:opacity-45"
+                        >
+                          {isSending ? (
+                            <TamiGradientSpinner size={16} />
+                          ) : editingMessageTarget ? (
+                            <Check strokeWidth={TAMI_ICON_STROKE} className="w-[18px] h-[18px]" />
+                          ) : (
+                            <svg
+                              viewBox="0 0 24 24"
+                              width="17"
+                              height="17"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="m22 2-7 20-4-9-9-4Z" />
+                              <path d="M22 2 11 13" />
+                            </svg>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void startVoiceRecording()}
+                          aria-label="Ghi âm tin nhắn thoại"
+                          title="Ghi âm tin nhắn thoại"
+                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center active:scale-90 text-[#B8BFD0] hover:text-[#4ADE80] hover:bg-white/[0.06] transition-colors"
+                        >
+                          <Mic strokeWidth={TAMI_ICON_STROKE} className="w-[18px] h-[18px]" />
+                        </button>
+                      )}
+                    </div>
+                    </div>
                   </form>
                 )}
               </div>
@@ -5834,6 +6097,44 @@ export function ChatPage() {
                 <Reply strokeWidth={TAMI_ICON_STROKE} className="w-4 h-4 text-[#4ADE80]" />
                 <span>Trả lời</span>
               </button>
+
+              {!contextMenuTarget.msg.isDeleted &&
+                !contextMenuTarget.msg.poll &&
+                !contextMenuTarget.msg.location &&
+                !contextMenuTarget.msg.callEvent &&
+                Boolean(contextMenuTarget.msg.content?.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetMsg = contextMenuTarget.msg;
+                      setContextMenuTarget(null);
+                      const safety = msgFilterSettings.enabled
+                        ? analyzeMessageSafety(targetMsg.content || '')
+                        : null;
+                      const revealed = revealedUnsafeIds.has(targetMsg.id);
+                      const textToRead =
+                        safety?.isUnsafe && !revealed
+                          ? safety.maskedText
+                          : targetMsg.content || '';
+                      chatTtsManager.speak(targetMsg.id, textToRead, {
+                        onError: (reason) => pushToast(reason, 'warning'),
+                      });
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-xs font-semibold text-white transition-colors"
+                  >
+                    {speakingMsgId === contextMenuTarget.msg.id ? (
+                      <>
+                        <VolumeX strokeWidth={TAMI_ICON_STROKE} className="w-4 h-4 text-amber-400" />
+                        <span>Dừng đọc giọng nói</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 strokeWidth={TAMI_ICON_STROKE} className="w-4 h-4 text-[#4ADE80]" />
+                        <span>Đọc tin nhắn</span>
+                      </>
+                    )}
+                  </button>
+                )}
 
               {contextMenuTarget.msg.isOwn &&
                 !contextMenuTarget.msg.isDeleted &&

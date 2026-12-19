@@ -53,7 +53,7 @@ async function runTestSuite() {
       'Caller immediately transitions to "ringing" when callee is verified online.'
     );
     assert(
-      audioTrack.includes('clear_morning_chime__2__86717299.mp3'),
+      audioTrack.includes('snaptik.vn_7701220723997592833_3395a11c.mp3'),
       1,
       'Both Online - Smooth Waiting Chime Track',
       `Plays user-requested chime "${audioTrack}" smoothly without harsh "tút... tắt" beeps.`
@@ -81,7 +81,7 @@ async function runTestSuite() {
       'Server presence accurately marks stale/offline peer as "unavailable" without guessing.'
     );
     assert(
-      waitingAudio.includes('clear_morning_chime__2__86717299.mp3'),
+      waitingAudio.includes('snaptik.vn_7701220723997592833_3395a11c.mp3'),
       2,
       'Recipient Offline - Waiting Chime Audio',
       `Plays "${waitingAudio}" in continuous single-source loop.`

@@ -10,6 +10,7 @@ import { handleCallManagementRequest } from './lib/server/callManagementHandler.
 import { initCallSignalingServer } from './lib/server/callSignalingServer.js';
 import { handleCleanupExpiredRequest } from './lib/server/cleanupExpiredMessages.js';
 import { handleAiRouterRequest } from './lib/server/aiRouter.js';
+import { handleTamiAiRequest } from './lib/server/tamiAiHandler.js';
 import { handlePostsRequest } from './lib/server/postsHandler.js';
 import { handleJournalsRequest } from './lib/server/journalsHandler.js';
 import { handleEventsRequest } from './lib/server/eventsHandler.js';
@@ -113,6 +114,21 @@ async function startServer() {
   // Tami Intelligence 5.0 Unified Chat, Tool Calling & AI Router (/api/chat, /api/ai, legacy /api/gemini)
   app.all(['/api/chat', '/api/ai', '/api/gemini'], async (req, res) => {
     const result = await handleAiRouterRequest({
+      httpMethod: req.method.toUpperCase(),
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      body: req.body,
+      clientIp: req.ip,
+    });
+
+    for (const [k, v] of Object.entries(result.headers)) {
+      res.setHeader(k, v);
+    }
+    return res.status(result.statusCode).send(result.body);
+  });
+
+  // Dedicated Tami AI Chat endpoint (Gemini Helium via @google/genai Interactions API)
+  app.all('/api/tami-ai', async (req, res) => {
+    const result = await handleTamiAiRequest({
       httpMethod: req.method.toUpperCase(),
       headers: req.headers as Record<string, string | string[] | undefined>,
       body: req.body,

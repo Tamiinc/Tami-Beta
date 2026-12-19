@@ -87,7 +87,7 @@ class RemoteAlarmAudioEngine {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
 
     if (!this.audio) {
-      const el = new Audio(CALL_AUDIO_FILES.unavailableWaiting);
+      const el = new Audio(CALL_AUDIO_FILES.clearMorningTime);
       el.loop = true;
       el.preload = 'auto';
       el.volume = 1.0;

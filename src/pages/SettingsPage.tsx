@@ -1,9 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
   Bell,
-  Check,
   ChevronRight,
   Eye,
   FileText,
@@ -17,6 +16,7 @@ import {
   RotateCcw,
   Save,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -49,6 +49,19 @@ import {
   DEFAULT_CALL_RINGTONE_SETTINGS,
 } from '@/src/lib/audio/callAudioManager';
 import {
+  chatTtsManager,
+  loadChatTtsSettings,
+  saveChatTtsSettings,
+  type ChatTtsSettings,
+} from '@/src/lib/audio/chatTtsManager';
+import {
+  loadMessageFilterSettings,
+  saveMessageFilterSettings,
+  subscribeMessageFilterSettings,
+  type MessageFilterMode,
+  type MessageFilterSettings,
+} from '@/src/lib/chat/messageSafetyFilter';
+import {
   inspectWebPushStatus,
   subscribeIncomingCallWebPush,
   unsubscribeIncomingCallWebPush,
@@ -56,11 +69,14 @@ import {
 } from '@/src/lib/call/pushManager';
 import { getUserProfile } from '@/src/lib/firebase/authService';
 import type {
-  CallRingtonePresetId,
   CallRingtoneSettings,
   PresencePrivacy,
   UserProfile,
 } from '@/src/types/tami';
+
+type SettingsTabId = 'chung' | 'tin_nhan' | 'am_thanh' | 'bao_mat' | 'phap_ly';
+
+const TTS_PREVIEW_ID = 'settings-tts-preview';
 
 export function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -84,6 +100,7 @@ export function SettingsPage() {
     pushToast,
   } = useAppState();
 
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('chung');
   const [savedRingtoneSettings, setSavedRingtoneSettings] = useState<CallRingtoneSettings>(() =>
     callAudioManager.getSettings()
   );
@@ -91,6 +108,11 @@ export function SettingsPage() {
     callAudioManager.getSettings()
   );
   const [previewingSound, setPreviewingSound] = useState<string | null>(null);
+  const [msgFilterSettings, setMsgFilterSettings] = useState<MessageFilterSettings>(() =>
+    loadMessageFilterSettings()
+  );
+  const [ttsSettings, setTtsSettings] = useState<ChatTtsSettings>(() => loadChatTtsSettings());
+  const [isPreviewingTts, setIsPreviewingTts] = useState(false);
   const [webPushStatus, setWebPushStatus] = useState<WebPushCapabilityStatus | null>(null);
   const [isPushBusy, setIsPushBusy] = useState(false);
   const [blockedProfilesMap, setBlockedProfilesMap] = useState<Record<string, UserProfile>>({});
@@ -103,8 +125,22 @@ export function SettingsPage() {
     void inspectWebPushStatus().then(setWebPushStatus);
     return () => {
       callAudioManager.stopAll();
+      if (chatTtsManager.getActiveMessageId() === TTS_PREVIEW_ID) {
+        chatTtsManager.stop();
+      }
     };
   }, [notificationPermission]);
+
+  useEffect(() => {
+    const unsubFilter = subscribeMessageFilterSettings(setMsgFilterSettings);
+    const unsubTts = chatTtsManager.subscribe((activeId) => {
+      setIsPreviewingTts(activeId === TTS_PREVIEW_ID);
+    });
+    return () => {
+      unsubFilter();
+      unsubTts();
+    };
+  }, []);
 
   useEffect(() => {
     if (blockedUserIds.length === 0) return;
@@ -207,6 +243,35 @@ export function SettingsPage() {
         : 'Đã tắt tự hủy tin nhắn mặc định.',
       'success'
     );
+  };
+
+  const updateMsgFilter = (patch: Partial<MessageFilterSettings>) => {
+    const merged = saveMessageFilterSettings(patch);
+    setMsgFilterSettings(merged);
+  };
+
+  const updateTtsSettings = (patch: Partial<ChatTtsSettings>) => {
+    const merged = saveChatTtsSettings(patch);
+    setTtsSettings(merged);
+  };
+
+  const handleToggleTtsPreview = () => {
+    if (isPreviewingTts) {
+      chatTtsManager.stop();
+      return;
+    }
+    if (!chatTtsManager.isSupported()) {
+      pushToast('Trình duyệt hiện tại chưa hỗ trợ đọc văn bản thành giọng nói.', 'warning');
+      return;
+    }
+    const sampleText = ttsSettings.preferVietnamese
+      ? 'Xin chào, đây là giọng đọc thử cho tính năng chuyển văn bản sang giọng nói trên Tami Chat.'
+      : 'Hello, this is a voice preview for text to speech inside Tami Chat.';
+    chatTtsManager.speak(TTS_PREVIEW_ID, sampleText, {
+      rate: ttsSettings.rate,
+      preferVietnamese: ttsSettings.preferVietnamese,
+      onError: (reason) => pushToast(reason, 'warning'),
+    });
   };
 
   const handleSaveRingtoneSettings = async () => {
@@ -320,770 +385,920 @@ export function SettingsPage() {
       transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       className="max-w-3xl mx-auto space-y-5 pb-32 sm:pb-36"
     >
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight tami-gradient-text">
-          {dict.settings.title}
-        </h1>
-        <p className="text-sm text-[var(--tami-text-secondary)] mt-1">
-          {dict.settings.subtitle}
-        </p>
-      </div>
-
-      {/* TamiOS 27.0 Version & Real Update Check Card */}
-      <TamiOsVersionCard />
-
-      {/* 1. Tài khoản & Hồ sơ cá nhân (Account) */}
-      <GlassCard padding="md" className="space-y-4">
-        <div className="border-b border-[var(--tami-divider)] pb-2.5">
-          <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
-            <User className="w-4 h-4 text-[var(--tami-accent-text)]" />
-            <span>1. {dict.settings.accountSectionTitle}</span>
-          </h2>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <Avatar src={currentUser.avatarUrl} name={currentUser.name} size="md" />
-            <div className="min-w-0">
-              <p className="text-base font-bold text-[var(--tami-text-primary)] truncate">
-                {isAuthenticated
-                  ? currentUser.name
-                  : dict.brandName}
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)] truncate">
-                {isAuthenticated
-                  ? `@${currentUser.username}`
-                  : dict.auth.loginSubtitle}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isAuthenticated ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openUserProfile(currentUser.id)}
-                  className="min-h-[40px] px-4 rounded-full tami-glass-subtle text-xs font-bold text-[var(--tami-text-primary)] hover:bg-[var(--tami-glass)] inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <User className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
-                  <span>{dict.nav.profile}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={logoutSession}
-                  className="min-h-[40px] px-4 rounded-full tami-glass-subtle text-xs font-bold text-[var(--tami-text-secondary)] hover:text-red-500 inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{dict.nav.logout}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLogoutAllError(null);
-                    setLogoutAllOpen(true);
-                  }}
-                  className="min-h-[40px] px-4 rounded-full bg-red-500/12 hover:bg-red-500/20 border border-red-500/30 text-xs font-bold text-red-500 inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>Đăng xuất tất cả thiết bị</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => navigate('login')}
-                  className="min-h-[40px] px-4 rounded-full tami-gradient text-white text-xs font-bold inline-flex items-center gap-1.5 hover:brightness-105 transition-all"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>{dict.nav.login}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('register')}
-                  className="min-h-[40px] px-4 rounded-full tami-glass-subtle text-xs font-bold text-[var(--tami-text-primary)] hover:bg-[var(--tami-glass)] inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
-                  <span>{dict.auth.switchToRegister}</span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Real-time Push / Browser Notifications Row */}
-        <div className="pt-3 border-t border-[var(--tami-divider)] flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-              {dict.settings.notificationSwitchLabel}
-            </p>
-            <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-0.5">
-              {notificationPermission === 'granted'
-                ? dict.common.onLabel
-                : notificationPermission === 'denied'
-                  ? dict.notifications.permissionPromptDesc
-                  : dict.notifications.permissionPromptTitle}
-            </p>
-          </div>
-          <IOSToggleSwitch
-            checked={notificationPermission === 'granted'}
-            onChange={(val) => void handleToggleBrowserNotifications(val)}
-            ariaLabel={dict.settings.notificationSwitchLabel}
-            size="md"
-          />
-        </div>
-
-        <div className="pt-3 border-t border-[var(--tami-divider)] flex flex-wrap items-center justify-between gap-2.5">
-          <button
-            type="button"
-            onClick={() => navigate('notifications')}
-            className="min-h-[42px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-primary)] inline-flex items-center gap-2 transition-colors"
-          >
-            <Bell className="w-4 h-4 text-[var(--tami-accent-text)]" />
-            <span>{dict.nav.notifications}</span>
-            {unreadNotificationsCount > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full tami-gradient text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
-                {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
-              </span>
-            )}
-            <ChevronRight className="w-3.5 h-3.5 text-[var(--tami-text-muted)]" />
-          </button>
-
-          <PWAInstallButton compact />
-        </div>
-      </GlassCard>
-
-      {/* Mục 2: Quyền riêng tư & bảo mật (Privacy & Security) */}
-      <GlassCard padding="md" className="space-y-4">
+      <div className="space-y-4">
         <div>
-          <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
-            <Shield className="w-4 h-4 text-[var(--tami-accent-text)]" />
-            <span>2. {dict.settings.privacySectionTitle}</span>
-          </h2>
-          <p className="text-sm text-[var(--tami-text-secondary)] mt-0.5">
-            Bảo vệ danh tính cá nhân, ảnh đại diện và quyền riêng tư trong ứng dụng.
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight tami-gradient-text">
+            {dict.settings.title}
+          </h1>
+          <p className="text-sm text-[var(--tami-text-secondary)] mt-1">
+            {dict.settings.subtitle}
           </p>
         </div>
 
-        <div className="divide-y divide-[var(--tami-divider)]">
-          {/* Avatar & Cover Anti-Capture Protection */}
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Bảo vệ ảnh đại diện & ảnh bìa (Mã hóa chống chụp màn hình)
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed">
-                Khi bật, người khác bấm xem ảnh đại diện hoặc ảnh bìa trên trang cá nhân sẽ hiển thị khung mã hóa bảo vệ, ngăn chụp ảnh, quay màn hình và tải xuống.
-              </p>
-            </div>
-            <IOSToggleSwitch
-              checked={avatarProtection}
-              onChange={toggleAvatarProtection}
-              ariaLabel="Bảo vệ ảnh đại diện và ảnh bìa"
-              size="md"
-            />
-          </div>
-
-          {/* 3-Tier Presence Privacy (Bật / Người theo dõi / Tắt) */}
-          <div className="py-3 space-y-2.5">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)] flex items-center gap-1.5">
-                <Eye className="w-4 h-4 text-[var(--tami-accent-text)]" />
-                <span>Trạng thái hoạt động & truy cập gần nhất</span>
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-0.5">
-                {(() => {
-                  const tier: PresencePrivacy =
-                    currentUser.presencePrivacy ||
-                    (currentUser.showLastSeen === false ? 'nobody' : 'everyone');
-                  if (tier === 'everyone') return 'Bật: Mọi người đều có thể xem trạng thái hoạt động của bạn.';
-                  if (tier === 'followers') return 'Người theo dõi: Chỉ người kết nối / theo dõi bạn mới xem được.';
-                  return 'Tắt: Ẩn hoàn toàn trạng thái trực tuyến và truy cập gần nhất.';
-                })()}
-              </p>
-            </div>
-            <LiquidGlassSegmentedDock<PresencePrivacy>
-              ariaLabel="Trạng thái hoạt động"
-              size="md"
-              value={
-                currentUser.presencePrivacy ||
-                (currentUser.showLastSeen === false ? 'nobody' : 'everyone')
+        {/* Clean Category Switcher */}
+        <div className="overflow-x-auto no-scrollbar -mx-1 px-1 pb-0.5">
+          <LiquidGlassSegmentedDock<SettingsTabId>
+            ariaLabel="Danh mục cài đặt"
+            size="sm"
+            fullWidth={false}
+            equalWidth={false}
+            value={activeTab}
+            onChange={(nextTab) => {
+              callAudioManager.stopAll();
+              setPreviewingSound(null);
+              if (chatTtsManager.getActiveMessageId() === TTS_PREVIEW_ID) {
+                chatTtsManager.stop();
               }
-              onChange={(tier) => {
-                const labelMap: Record<PresencePrivacy, string> = {
-                  everyone: 'Bật',
-                  followers: 'Người theo dõi',
-                  nobody: 'Tắt',
-                };
-                void updateProfile({
-                  presencePrivacy: tier,
-                  showLastSeen: tier !== 'nobody',
-                });
-                pushToast(`Đã cập nhật trạng thái hoạt động: ${labelMap[tier]}.`, 'success');
-              }}
-              options={[
-                { id: 'everyone', label: 'Bật' },
-                { id: 'followers', label: 'Người theo dõi' },
-                { id: 'nobody', label: 'Tắt' },
-              ]}
-            />
-          </div>
+              setActiveTab(nextTab);
+            }}
+            options={[
+              { id: 'chung', label: 'Chung' },
+              { id: 'tin_nhan', label: 'Tin nhắn' },
+              { id: 'am_thanh', label: 'Âm thanh' },
+              { id: 'bao_mat', label: 'Bảo mật' },
+              { id: 'phap_ly', label: 'Pháp lý' },
+            ]}
+          />
+        </div>
+      </div>
 
-          {/* Email Search */}
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Cho phép tìm kiếm tài khoản bằng Email
+      {/* TAB 1: CHUNG (Tài khoản, Giao diện, Ngôn ngữ) */}
+      {activeTab === 'chung' && (
+        <div className="space-y-4">
+          <GlassCard padding="md" className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <Avatar src={currentUser.avatarUrl} name={currentUser.name} size="md" />
+                <div className="min-w-0">
+                  <p className="text-base font-bold text-[var(--tami-text-primary)] truncate">
+                    {isAuthenticated ? currentUser.name : dict.brandName}
+                  </p>
+                  <p className="text-xs text-[var(--tami-text-muted)] truncate">
+                    {isAuthenticated ? `@${currentUser.username}` : dict.auth.loginSubtitle}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isAuthenticated ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openUserProfile(currentUser.id)}
+                      className="min-h-[38px] px-4 rounded-full tami-glass-subtle text-xs font-bold text-[var(--tami-text-primary)] hover:bg-[var(--tami-glass)] inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <User className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
+                      <span>{dict.nav.profile}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={logoutSession}
+                      className="min-h-[38px] px-4 rounded-full tami-glass-subtle text-xs font-bold text-[var(--tami-text-secondary)] hover:text-red-500 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{dict.nav.logout}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => navigate('login')}
+                      className="min-h-[38px] px-4 rounded-full tami-gradient text-white text-xs font-bold inline-flex items-center gap-1.5 hover:brightness-105 transition-all"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>{dict.nav.login}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('register')}
+                      className="min-h-[38px] px-4 rounded-full tami-glass-subtle text-xs font-bold text-[var(--tami-text-primary)] hover:bg-[var(--tami-glass)] inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
+                      <span>{dict.auth.switchToRegister}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[var(--tami-divider)] flex flex-wrap items-center justify-between gap-2.5">
+              <p className="text-xs text-[var(--tami-text-muted)]">
+                Cài đặt Tami Chat như ứng dụng gốc trên màn hình chính.
               </p>
-              <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed">
-                Khi bật, người dùng khác có thể tìm thấy tài khoản của bạn qua email đăng ký.
+              <PWAInstallButton compact />
+            </div>
+          </GlassCard>
+
+          <GlassCard padding="md" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+              <h2 className="text-base font-bold text-[var(--tami-text-primary)]">
+                {dict.settings.appearanceTitle}
+              </h2>
+            </div>
+
+            <div className="space-y-2">
+              <LiquidGlassSegmentedDock<'dark' | 'light' | 'night'>
+                ariaLabel="Chọn giao diện hiển thị"
+                size="md"
+                value={theme}
+                onChange={(nextTheme) => setTheme(nextTheme)}
+                options={[
+                  { id: 'dark', label: dict.settings.darkLabel, icon: <Moon className="w-4 h-4" /> },
+                  { id: 'light', label: dict.settings.lightLabel, icon: <Sun className="w-4 h-4" /> },
+                  { id: 'night', label: dict.settings.nightLabel, icon: <Sunset className="w-4 h-4" /> },
+                ]}
+              />
+              <p className="text-xs text-[var(--tami-text-muted)] px-1">
+                {theme === 'dark'
+                  ? 'Nền tối hiện đại, tương phản sắc nét.'
+                  : theme === 'light'
+                    ? 'Giao diện nền sáng trang nhã.'
+                    : 'Tông ấm dịu mắt, giảm ánh sáng xanh.'}
               </p>
             </div>
-            <IOSToggleSwitch
-              checked={currentUser.allowEmailSearch ?? false}
-              onChange={(val) => updateProfile({ allowEmailSearch: val })}
-              ariaLabel="Cho phép tìm kiếm tài khoản bằng Email"
-              size="md"
-            />
-          </div>
 
-          {/* Blocked Users Management */}
-          <div className="pt-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="pt-3 border-t border-[var(--tami-divider)] flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-[var(--tami-text-primary)]">
+                  {dict.settings.compactFeedLabel}
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)]">
+                  Thu gọn khoảng cách giữa các bài đăng trên bảng tin.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={compactFeed}
+                onChange={setCompactFeed}
+                ariaLabel={dict.settings.compactFeedLabel}
+                size="md"
+              />
+            </div>
+          </GlassCard>
+
+          <GlassCard padding="md" className="space-y-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Languages className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+                <h2 className="text-base font-bold text-[var(--tami-text-primary)]">
+                  {dict.settings.languageTitle}
+                </h2>
+              </div>
+              <span className="text-xs text-[var(--tami-text-muted)]">
+                {SUPPORTED_LANGUAGES.find((l) => l.code === language)?.nativeName}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {SUPPORTED_LANGUAGES.map((item) => {
+                const active = language === item.code;
+                return (
+                  <button
+                    key={item.code}
+                    type="button"
+                    onClick={() => {
+                      setLanguage(item.code);
+                      pushToast(`${dict.common.languageLabel}: ${item.nativeName}`, 'success');
+                    }}
+                    className={`min-h-[48px] px-3 py-2 rounded-2xl text-left flex items-center justify-between gap-2 transition-colors ${
+                      active
+                        ? 'bg-[var(--tami-canvas-elevated)] text-[var(--tami-text-primary)] border border-[#22C55E] ring-1 ring-[#22C55E]/30'
+                        : 'tami-glass-subtle text-[var(--tami-text-secondary)] hover:text-[var(--tami-text-primary)] border border-[var(--tami-glass-border)]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate">
+                        {item.nativeName}
+                      </p>
+                      <p className="text-[10px] text-[var(--tami-text-muted)] truncate">
+                        {item.englishName}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                        active
+                          ? 'tami-gradient text-white'
+                          : 'bg-black/10 dark:bg-white/10 text-[var(--tami-text-muted)]'
+                      }`}
+                    >
+                      {item.shortCode}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </GlassCard>
+        </div>
+      )}
+
+      {/* TAB 2: TIN NHẮN (Bộ lọc an toàn, TTS, Hành vi trò chuyện) */}
+      {activeTab === 'tin_nhan' && (
+        <div className="space-y-4">
+          {/* Message Safety / Profanity Filter */}
+          <GlassCard padding="md" className="divide-y divide-[var(--tami-divider)]">
+            <div className="pb-3.5 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+                  <span>Bộ lọc tin nhắn an toàn</span>
+                </h2>
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-1">
+                  Tự động nhận diện từ ngữ thô tục, ngôn từ quấy rối, đe dọa và dấu hiệu lừa đảo ngay trên thiết bị của bạn.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={msgFilterSettings.enabled}
+                onChange={(val) => {
+                  updateMsgFilter({ enabled: val });
+                  pushToast(
+                    val ? 'Đã bật bộ lọc tin nhắn an toàn.' : 'Đã tắt bộ lọc tin nhắn an toàn.',
+                    'info'
+                  );
+                }}
+                ariaLabel="Bật hoặc tắt bộ lọc tin nhắn an toàn"
+                size="md"
+              />
+            </div>
+
+            {msgFilterSettings.enabled && (
+              <div className="pt-3.5 space-y-2.5">
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Cách xử lý tin nhắn bị cảnh báo
+                </p>
+                <LiquidGlassSegmentedDock<MessageFilterMode>
+                  ariaLabel="Chế độ lọc tin nhắn"
+                  size="sm"
+                  value={msgFilterSettings.mode}
+                  onChange={(mode) => {
+                    updateMsgFilter({ mode });
+                    pushToast(
+                      mode === 'hide'
+                        ? 'Đã chuyển sang chế độ ẩn toàn bộ tin nhắn nhạy cảm.'
+                        : 'Đã chuyển sang chế độ che từ nhạy cảm bằng dấu ***.',
+                      'success'
+                    );
+                  }}
+                  options={[
+                    { id: 'hide', label: 'Ẩn toàn bộ' },
+                    { id: 'mask', label: 'Che từ (***)' },
+                  ]}
+                />
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed">
+                  {msgFilterSettings.mode === 'hide'
+                    ? 'Ẩn nội dung tin nhắn có chứa từ khóa không an toàn; chạm vào để tạm mở xem.'
+                    : 'Giữ nguyên ngữ cảnh câu và chỉ thay thế các từ khóa nhạy cảm bằng dấu sao (***).'}
+                </p>
+              </div>
+            )}
+          </GlassCard>
+
+          {/* Text-to-Speech (TTS) */}
+          <GlassCard padding="md" className="divide-y divide-[var(--tami-divider)]">
+            <div className="pb-3.5 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
+                  <Volume2 className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+                  <span>Đọc tin nhắn bằng giọng nói (TTS)</span>
+                </h2>
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-1">
+                  Nhấn biểu tượng loa cạnh mỗi tin nhắn hoặc trong menu nhấn giữ để nghe đọc trực tiếp bằng giọng nói trình duyệt.
+                </p>
+              </div>
+            </div>
+
+            <div className="py-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Tốc độ đọc
+                </p>
+                <span className="text-xs font-bold text-[var(--tami-accent-text)] tabular-nums">
+                  {ttsSettings.rate.toFixed(2).replace(/\.00$/, '.0')}x
+                </span>
+              </div>
+              <LiquidGlassSegmentedDock<string>
+                ariaLabel="Chọn tốc độ đọc văn bản"
+                size="sm"
+                value={String(ttsSettings.rate)}
+                onChange={(val) => updateTtsSettings({ rate: Number(val) })}
+                options={[
+                  { id: '0.85', label: '0.85x' },
+                  { id: '1', label: '1.0x' },
+                  { id: '1.2', label: '1.2x' },
+                  { id: '1.4', label: '1.4x' },
+                ]}
+              />
+            </div>
+
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Ưu tiên giọng đọc tiếng Việt
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)]">
+                  Tự chọn giọng tiếng Việt có sẵn trên thiết bị khi đọc tin nhắn.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={ttsSettings.preferVietnamese}
+                onChange={(val) => updateTtsSettings({ preferVietnamese: val })}
+                ariaLabel="Ưu tiên giọng đọc tiếng Việt"
+                size="md"
+              />
+            </div>
+
+            <div className="pt-3.5 flex items-center justify-between gap-3">
+              <p className="text-xs text-[var(--tami-text-muted)]">
+                {chatTtsManager.isSupported()
+                  ? 'Sẵn sàng phát giọng đọc trên trình duyệt này.'
+                  : 'Trình duyệt hiện tại không hỗ trợ Web Speech API.'}
+              </p>
+              <button
+                type="button"
+                onClick={handleToggleTtsPreview}
+                className="min-h-[38px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-primary)] inline-flex items-center gap-1.5 shrink-0 transition-colors"
+              >
+                {isPreviewingTts ? (
+                  <>
+                    <Square className="w-3.5 h-3.5 text-red-500" />
+                    <span>Dừng đọc</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
+                    <span>Nghe thử giọng đọc</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </GlassCard>
+
+          {/* Chat Behavior */}
+          <GlassCard padding="md" className="divide-y divide-[var(--tami-divider)]">
+            <div className="pb-3.5 space-y-2.5">
+              <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+                <span>{dict.settings.chatSectionTitle}</span>
+              </h2>
+              <div>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Thời gian tự hủy tin nhắn mặc định
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)] mt-0.5 mb-2.5">
+                  Áp dụng thời gian tự xóa mặc định cho các cuộc trò chuyện mới.
+                </p>
+                <LiquidGlassSegmentedDock<string>
+                  ariaLabel="Thời gian tự hủy tin nhắn mặc định"
+                  size="sm"
+                  value={String(defaultDisappearingSec)}
+                  onChange={(val) => selectDefaultDisappearing(Number(val))}
+                  options={[
+                    { id: '0', label: 'Tắt' },
+                    { id: '86400', label: '24 giờ' },
+                    { id: '604800', label: '7 ngày' },
+                    { id: '2592000', label: '30 ngày' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Nhấn Enter để gửi tin nhắn
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)]">
+                  Tự động gửi khi nhấn Enter, Shift + Enter để xuống dòng.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={enterToSend}
+                onChange={toggleEnterToSend}
+                ariaLabel="Nhấn Enter để gửi tin nhắn"
+                size="md"
+              />
+            </div>
+
+            <div className="pt-3.5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Tự động tải phương tiện (Hình ảnh & Video)
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)]">
+                  Tải ảnh và video tự động khi có kết nối mạng ổn định.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={autoDownload}
+                onChange={toggleAutoDownload}
+                ariaLabel="Tự động tải phương tiện"
+                size="md"
+              />
+            </div>
+          </GlassCard>
+        </div>
+      )}
+
+      {/* TAB 3: ÂM THANH & THÔNG BÁO */}
+      {activeTab === 'am_thanh' && (
+        <div className="space-y-4">
+          <GlassCard padding="md" className="divide-y divide-[var(--tami-divider)]">
+            <div className="pb-3.5 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  {dict.settings.notificationSwitchLabel}
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-0.5">
+                  {notificationPermission === 'granted'
+                    ? dict.common.onLabel
+                    : notificationPermission === 'denied'
+                      ? dict.notifications.permissionPromptDesc
+                      : dict.notifications.permissionPromptTitle}
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={notificationPermission === 'granted'}
+                onChange={(val) => void handleToggleBrowserNotifications(val)}
+                ariaLabel={dict.settings.notificationSwitchLabel}
+                size="md"
+              />
+            </div>
+
+            <div className="pt-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Thông báo cuộc gọi nền (Web Push)
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)] mt-0.5 leading-relaxed">
+                  {webPushStatus?.subscribed
+                    ? 'Thiết bị đã đăng ký nhận thông báo cuộc gọi đến khi ứng dụng chạy nền.'
+                    : webPushStatus?.limitationNote ||
+                      'Bật quyền thông báo để nhận cảnh báo cuộc gọi đến khi chuyển ứng dụng.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isPushBusy}
+                onClick={() => void handleToggleBrowserNotifications(!webPushStatus?.subscribed)}
+                className="min-h-[38px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-primary)] shrink-0 disabled:opacity-50"
+              >
+                {isPushBusy
+                  ? 'Đang xử lý...'
+                  : webPushStatus?.subscribed
+                    ? 'Hủy Push'
+                    : 'Kích hoạt'}
+              </button>
+            </div>
+
+            <div className="pt-3.5 flex items-center justify-between gap-2.5">
+              <span className="text-xs text-[var(--tami-text-muted)]">
+                Xem lịch sử thông báo và tương tác gần đây.
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('notifications')}
+                className="min-h-[38px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-primary)] inline-flex items-center gap-2 shrink-0 transition-colors"
+              >
+                <Bell className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
+                <span>{dict.nav.notifications}</span>
+                {unreadNotificationsCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full tami-gradient text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                    {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                  </span>
+                )}
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--tami-text-muted)]" />
+              </button>
+            </div>
+          </GlassCard>
+
+          <GlassCard padding="md" className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
+                  <SolidPhoneSvgIcon size={16} className="w-4 h-4 text-[var(--tami-accent-text)]" />
+                  <span>{dict.settings.audioSectionTitle}</span>
+                </h2>
+                <p className="text-xs text-[var(--tami-text-muted)] mt-0.5">
+                  Rock Top Lemonade (cuộc gọi đến) & Clear Morning Time (chờ gọi đi).
+                </p>
+              </div>
+              <Volume2 className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0 mt-0.5" />
+            </div>
+
+            <div className="divide-y divide-[var(--tami-divider)]">
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[var(--tami-text-primary)] truncate">
+                    Rock Top Lemonade
+                  </p>
+                  <p className="text-xs text-[var(--tami-text-muted)] truncate">
+                    Nhạc chuông cuộc gọi đến
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handlePreviewPreset('rooftop')}
+                  aria-label={
+                    previewingSound === 'preset:rooftop'
+                      ? 'Dừng nghe thử Rock Top Lemonade'
+                      : 'Nghe thử Rock Top Lemonade'
+                  }
+                  className="min-h-[36px] px-3.5 rounded-full tami-glass-subtle text-xs font-bold inline-flex items-center gap-1.5 shrink-0 hover:bg-[var(--tami-glass)]"
+                >
+                  {previewingSound === 'preset:rooftop' ? (
+                    <Square className="w-3.5 h-3.5 text-red-500" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
+                  )}
+                  <span>{previewingSound === 'preset:rooftop' ? 'Dừng' : 'Nghe thử'}</span>
+                </button>
+              </div>
+
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[var(--tami-text-primary)] truncate">
+                    Clear Morning Time
+                  </p>
+                  <p className="text-xs text-[var(--tami-text-muted)] truncate">
+                    Nhạc chuông chờ gọi đi
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handlePreviewPreset('waiting')}
+                  aria-label={
+                    previewingSound === 'preset:waiting'
+                      ? 'Dừng nghe thử Clear Morning Time'
+                      : 'Nghe thử Clear Morning Time'
+                  }
+                  className="min-h-[36px] px-3.5 rounded-full tami-glass-subtle text-xs font-bold inline-flex items-center gap-1.5 shrink-0 hover:bg-[var(--tami-glass)]"
+                >
+                  {previewingSound === 'preset:waiting' ? (
+                    <Square className="w-3.5 h-3.5 text-red-500" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>{previewingSound === 'preset:waiting' ? 'Dừng' : 'Nghe thử'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[var(--tami-divider)] space-y-3.5">
+              <div>
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <label htmlFor="tami-ringtone-volume" className="font-semibold text-[var(--tami-text-primary)]">
+                    Âm lượng chuông & tín hiệu cuộc gọi
+                  </label>
+                  <span className="font-bold text-[var(--tami-accent-text)] tabular-nums">
+                    {Math.round(draftRingtoneSettings.volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="tami-ringtone-volume"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(draftRingtoneSettings.volume * 100)}
+                  onChange={(e) =>
+                    setDraftRingtoneSettings((prev) => ({
+                      ...prev,
+                      volume: Number(e.target.value) / 100,
+                    }))
+                  }
+                  className="w-full accent-[#16A34A] cursor-pointer h-2 rounded-lg"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                    Phát âm thanh khi có cuộc gọi đến
+                  </p>
+                  <p className="text-xs text-[var(--tami-text-muted)]">
+                    Tách biệt hoàn toàn với âm thông báo tin nhắn.
+                  </p>
+                </div>
+                <IOSToggleSwitch
+                  checked={draftRingtoneSettings.incomingSoundEnabled}
+                  onChange={(val) =>
+                    setDraftRingtoneSettings((prev) => ({ ...prev, incomingSoundEnabled: val }))
+                  }
+                  ariaLabel="Bật hoặc tắt âm thanh cuộc gọi đến"
+                  size="md"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                    Rung thiết bị khi có cuộc gọi đến
+                  </p>
+                  <p className="text-xs text-[var(--tami-text-muted)]">
+                    Tự động dừng rung khi nhận, từ chối hoặc kết thúc cuộc gọi.
+                  </p>
+                </div>
+                <IOSToggleSwitch
+                  checked={draftRingtoneSettings.vibrationEnabled}
+                  onChange={(val) =>
+                    setDraftRingtoneSettings((prev) => ({ ...prev, vibrationEnabled: val }))
+                  }
+                  ariaLabel="Bật hoặc tắt rung cuộc gọi đến"
+                  size="md"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleResetRingtoneDefaults()}
+                  className="min-h-[38px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-secondary)] inline-flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Khôi phục mặc định</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveRingtoneSettings()}
+                  className={`min-h-[38px] px-5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                    hasUnsavedRingtoneChanges
+                      ? 'tami-gradient text-white shadow-md hover:brightness-105'
+                      : 'tami-glass-subtle text-[var(--tami-text-primary)]'
+                  }`}
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {hasUnsavedRingtoneChanges ? 'Lưu cài đặt' : 'Đã lưu'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[var(--tami-divider)] space-y-2">
+              <p className="text-xs font-bold text-[var(--tami-text-muted)]">
+                Tín hiệu trạng thái cuộc gọi
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {(
+                  [
+                    { id: 'ringback', label: 'Nhạc chờ gọi đi' },
+                    { id: 'busy', label: 'Âm báo máy bận' },
+                    { id: 'rejected', label: 'Bị từ chối' },
+                    { id: 'missed', label: 'Cuộc gọi nhỡ' },
+                    { id: 'ended', label: 'Kết thúc cuộc gọi' },
+                    { id: 'failed', label: 'Lỗi kết nối' },
+                  ] as const
+                ).map((cue) => {
+                  const active = previewingSound === `cue:${cue.id}`;
+                  return (
+                    <button
+                      key={cue.id}
+                      type="button"
+                      onClick={() => handlePreviewToneCue(cue.id)}
+                      className="min-h-[36px] px-3 rounded-2xl tami-glass-subtle hover:bg-[var(--tami-glass)] flex items-center justify-between gap-2 font-semibold text-[var(--tami-text-primary)]"
+                    >
+                      <span className="truncate">{cue.label}</span>
+                      {active ? (
+                        <Square className="w-3 h-3 text-red-500 shrink-0" />
+                      ) : (
+                        <Play className="w-3 h-3 text-[var(--tami-accent-text)] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </GlassCard>
+        </div>
+      )}
+
+      {/* TAB 4: BẢO MẬT & QUYỀN RIÊNG TƯ */}
+      {activeTab === 'bao_mat' && (
+        <div className="space-y-4">
+          <GlassCard padding="md" className="divide-y divide-[var(--tami-divider)]">
+            <div className="pb-3.5 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2 mb-1">
+                  <Shield className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+                  <span>{dict.settings.privacySectionTitle}</span>
+                </h2>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Bảo vệ ảnh đại diện & ảnh bìa
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed">
+                  Ngăn người khác chụp màn hình và tải xuống ảnh đại diện hoặc ảnh bìa của bạn.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={avatarProtection}
+                onChange={toggleAvatarProtection}
+                ariaLabel="Bảo vệ ảnh đại diện và ảnh bìa"
+                size="md"
+              />
+            </div>
+
+            <div className="py-3.5 space-y-2.5">
+              <div>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)] flex items-center gap-1.5">
+                  <Eye className="w-4 h-4 text-[var(--tami-accent-text)]" />
+                  <span>Trạng thái hoạt động & truy cập gần nhất</span>
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-0.5">
+                  {(() => {
+                    const tier: PresencePrivacy =
+                      currentUser.presencePrivacy ||
+                      (currentUser.showLastSeen === false ? 'nobody' : 'everyone');
+                    if (tier === 'everyone') return 'Mọi người đều có thể xem trạng thái hoạt động của bạn.';
+                    if (tier === 'followers') return 'Chỉ người kết nối / theo dõi bạn mới xem được.';
+                    return 'Ẩn hoàn toàn trạng thái trực tuyến và truy cập gần nhất.';
+                  })()}
+                </p>
+              </div>
+              <LiquidGlassSegmentedDock<PresencePrivacy>
+                ariaLabel="Trạng thái hoạt động"
+                size="md"
+                value={
+                  currentUser.presencePrivacy ||
+                  (currentUser.showLastSeen === false ? 'nobody' : 'everyone')
+                }
+                onChange={(tier) => {
+                  const labelMap: Record<PresencePrivacy, string> = {
+                    everyone: 'Bật',
+                    followers: 'Người theo dõi',
+                    nobody: 'Tắt',
+                  };
+                  void updateProfile({
+                    presencePrivacy: tier,
+                    showLastSeen: tier !== 'nobody',
+                  });
+                  pushToast(`Đã cập nhật trạng thái hoạt động: ${labelMap[tier]}.`, 'success');
+                }}
+                options={[
+                  { id: 'everyone', label: 'Bật' },
+                  { id: 'followers', label: 'Người theo dõi' },
+                  { id: 'nobody', label: 'Tắt' },
+                ]}
+              />
+            </div>
+
+            <div className="py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                  Cho phép tìm kiếm bằng Email
+                </p>
+                <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed">
+                  Người dùng khác có thể tìm thấy tài khoản qua địa chỉ email đăng ký.
+                </p>
+              </div>
+              <IOSToggleSwitch
+                checked={currentUser.allowEmailSearch ?? false}
+                onChange={(val) => updateProfile({ allowEmailSearch: val })}
+                ariaLabel="Cho phép tìm kiếm tài khoản bằng Email"
+                size="md"
+              />
+            </div>
+
+            <div className="pt-3.5 space-y-2.5">
               <div>
                 <p className="text-sm font-semibold text-[var(--tami-text-primary)] flex items-center gap-1.5">
                   <Ban className="w-4 h-4 text-red-500" />
                   <span>Danh sách người dùng đã chặn ({blockedUserIds.length})</span>
                 </p>
                 <p className="text-xs text-[var(--tami-text-muted)] leading-relaxed mt-0.5">
-                  Người bị chặn sẽ không thể nhắn tin, gọi điện hoặc xem trạng thái hoạt động của bạn.
+                  Người bị chặn không thể nhắn tin, gọi điện hoặc xem trạng thái hoạt động của bạn.
                 </p>
               </div>
+
+              {blockedUserIds.length === 0 ? (
+                <p className="text-xs text-[var(--tami-text-muted)] italic py-1">
+                  Bạn chưa chặn tài khoản nào.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {blockedUserIds.map((uid) => {
+                    const prof = blockedProfilesMap[uid];
+                    const label = resolveDisplayName(uid, prof?.name || uid);
+                    return (
+                      <div
+                        key={uid}
+                        className="px-3 py-2 rounded-2xl tami-glass-subtle flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar src={prof?.avatarUrl} name={label} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate">
+                              {label}
+                            </p>
+                            <p className="text-[11px] text-[var(--tami-text-muted)] truncate">
+                              {prof?.username ? `@${prof.username}` : uid}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void unblockUserAccount(uid)}
+                          className="min-h-[32px] px-3.5 rounded-full bg-red-500/15 hover:bg-red-500/25 text-red-500 text-xs font-bold shrink-0 transition-colors"
+                        >
+                          Bỏ chặn
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {blockedUserIds.length === 0 ? (
-              <p className="text-xs text-[var(--tami-text-muted)] italic py-1">
-                Bạn chưa chặn tài khoản nào.
-              </p>
-            ) : (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {blockedUserIds.map((uid) => {
-                  const prof = blockedProfilesMap[uid];
-                  const label = resolveDisplayName(uid, prof?.name || uid);
-                  return (
-                    <div
-                      key={uid}
-                      className="px-3 py-2 rounded-2xl tami-glass-subtle flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Avatar src={prof?.avatarUrl} name={label} size="sm" />
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate">
-                            {label}
-                          </p>
-                          <p className="text-[11px] text-[var(--tami-text-muted)] truncate">
-                            {prof?.username ? `@${prof.username}` : uid}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void unblockUserAccount(uid)}
-                        className="min-h-[32px] px-3.5 rounded-full bg-red-500/15 hover:bg-red-500/25 text-red-500 text-xs font-bold shrink-0 transition-colors"
-                      >
-                        Bỏ chặn
-                      </button>
-                    </div>
-                  );
-                })}
+            {isAuthenticated && (
+              <div className="pt-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
+                    Quản lý phiên đăng nhập
+                  </p>
+                  <p className="text-xs text-[var(--tami-text-muted)]">
+                    Buộc mọi thiết bị khác đăng xuất khỏi tài khoản của bạn ngay lập tức.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogoutAllError(null);
+                    setLogoutAllOpen(true);
+                  }}
+                  className="min-h-[38px] px-4 rounded-full bg-red-500/12 hover:bg-red-500/20 border border-red-500/30 text-xs font-bold text-red-500 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Đăng xuất tất cả</span>
+                </button>
               </div>
             )}
-          </div>
+          </GlassCard>
+
+          <AccountVerificationSection />
+
+          <AccountLifecycleSection />
         </div>
-      </GlassCard>
+      )}
 
-      {/* Mục 3: Cài đặt tin nhắn (Chat Settings) */}
-      <GlassCard padding="md" className="space-y-4">
-        <div>
-          <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-[var(--tami-accent-text)]" />
-            <span>3. {dict.settings.chatSectionTitle}</span>
-          </h2>
-          <p className="text-sm text-[var(--tami-text-secondary)] mt-0.5">
-            Quản lý hành vi trò chuyện, thời gian tự xóa và phương tiện tải về.
-          </p>
-        </div>
+      {/* TAB 5: PHÁP LÝ & PHIÊN BẢN */}
+      {activeTab === 'phap_ly' && (
+        <div className="space-y-4">
+          <TamiOsVersionCard />
 
-        <div className="space-y-3.5">
-          <div>
-            <label className="text-sm font-semibold text-[var(--tami-text-primary)] block mb-1">
-              Thời gian tự hủy tin nhắn mặc định
-            </label>
-            <p className="text-xs text-[var(--tami-text-muted)] mb-2.5">
-              Áp dụng thời gian tự xóa mặc định cho các cuộc trò chuyện mới.
-            </p>
-            <LiquidGlassSegmentedDock<string>
-              ariaLabel="Thời gian tự hủy tin nhắn mặc định"
-              size="sm"
-              value={String(defaultDisappearingSec)}
-              onChange={(val) => selectDefaultDisappearing(Number(val))}
-              options={[
-                { id: '0', label: 'Tắt' },
-                { id: '86400', label: '24 giờ' },
-                { id: '604800', label: '7 ngày' },
-                { id: '2592000', label: '30 ngày' },
-              ]}
-            />
-          </div>
-
-          <div className="pt-2 border-t border-[var(--tami-divider)] flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Nhấn Enter để gửi tin nhắn
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)]">
-                Tự động gửi khi nhấn Enter, Shift + Enter để xuống dòng.
-              </p>
-            </div>
-            <IOSToggleSwitch
-              checked={enterToSend}
-              onChange={toggleEnterToSend}
-              ariaLabel="Nhấn Enter để gửi tin nhắn"
-              size="md"
-            />
-          </div>
-
-          <div className="pt-2 border-t border-[var(--tami-divider)] flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Tự động tải phương tiện (Hình ảnh & Video)
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)]">
-                Tải ảnh và video tự động khi có kết nối mạng ổn định.
-              </p>
-            </div>
-            <IOSToggleSwitch
-              checked={autoDownload}
-              onChange={toggleAutoDownload}
-              ariaLabel="Tự động tải phương tiện"
-              size="md"
-            />
-          </div>
-        </div>
-      </GlassCard>
-
-      {/* Mục 4: Giao diện & hiển thị (Appearance & Display) */}
-      <GlassCard padding="md" className="space-y-4">
-        <div>
-          <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[var(--tami-accent-text)]" />
-            <span>4. {dict.settings.appearanceTitle}</span>
-          </h2>
-          <p className="text-sm text-[var(--tami-text-secondary)] mt-0.5">
-            {dict.settings.appearanceDesc}
-          </p>
-        </div>
-
-        {/* 3 Theme Modes: Dark, Light, Night Mode */}
-        <div className="space-y-2">
-          <LiquidGlassSegmentedDock<'dark' | 'light' | 'night'>
-            ariaLabel="Chọn giao diện hiển thị"
-            size="md"
-            value={theme}
-            onChange={(nextTheme) => setTheme(nextTheme)}
-            options={[
-              { id: 'dark', label: dict.settings.darkLabel, icon: <Moon className="w-4 h-4" /> },
-              { id: 'light', label: dict.settings.lightLabel, icon: <Sun className="w-4 h-4" /> },
-              { id: 'night', label: dict.settings.nightLabel, icon: <Sunset className="w-4 h-4" /> },
-            ]}
-          />
-          <p className="text-xs text-[var(--tami-text-muted)] px-1">
-            {theme === 'dark'
-              ? 'Nền tối hiện đại, tương phản sắc nét.'
-              : theme === 'light'
-                ? 'Giao diện nền sáng trang nhã.'
-                : 'Tông ấm dịu mắt, giảm ánh sáng xanh.'}
-          </p>
-        </div>
-
-        <div className="pt-2 border-t border-[var(--tami-divider)] flex items-center justify-between gap-4 min-h-[44px]">
-          <div>
-            <p className="text-sm font-medium text-[var(--tami-text-primary)]">
-              {dict.settings.compactFeedLabel}
-            </p>
-            <p className="text-xs text-[var(--tami-text-muted)]">
-              Thu gọn khoảng cách giữa các bài đăng trên bảng tin.
-            </p>
-          </div>
-          <IOSToggleSwitch
-            checked={compactFeed}
-            onChange={setCompactFeed}
-            ariaLabel={dict.settings.compactFeedLabel}
-            size="md"
-          />
-        </div>
-      </GlassCard>
-
-      {/* Mục 5: Âm thanh, Nhạc chuông cuộc gọi & Thông báo đẩy */}
-      <GlassCard padding="md" className="space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
-              <SolidPhoneSvgIcon size={16} className="w-4 h-4 text-[var(--tami-accent-text)]" />
-              <span>5. {dict.settings.audioSectionTitle}</span>
-            </h2>
-            <p className="text-sm text-[var(--tami-text-secondary)] mt-0.5">
-              Nhạc chuông cuộc gọi đến (Rock Top Lemonade) và nhạc chuông chờ cuộc gọi (Clear Morning Time) cố định theo chuẩn hệ thống.
-            </p>
-          </div>
-          <Volume2 className="w-5 h-5 text-[var(--tami-accent-text)] shrink-0" />
-        </div>
-
-        {/* Fixed Ringtone Details */}
-        <div className="space-y-2.5">
-          <p className="text-xs font-bold uppercase tracking-wider text-[var(--tami-text-muted)]">
-            Nhạc chuông hệ thống
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {/* Incoming Ringtone: Rock Top Lemonade */}
-            <div className="p-3.5 rounded-2xl bg-[var(--tami-canvas-elevated)] border border-emerald-500/45 flex items-center justify-between gap-2.5">
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                  <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate">
-                    Rock Top Lemonade
-                  </p>
-                </div>
-                <p className="text-[11px] text-[var(--tami-text-secondary)] mt-0.5 truncate">
-                  Nhạc chuông cuộc gọi đến
+          <GlassCard padding="md" className="space-y-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
+                  <span>{dict.settings.legalSectionTitle}</span>
+                </h2>
+                <p className="text-xs text-[var(--tami-text-muted)] mt-1">
+                  Phiên bản 27.0 – Official Release · Hiệu lực 05/12/2026 · Hệ sinh thái TamiOS 27.0 · TimeSO™
                 </p>
               </div>
+              <ShieldCheck className="w-5 h-5 text-[var(--tami-accent-text)] shrink-0" />
+            </div>
+
+            <div className="divide-y divide-[var(--tami-divider)]">
               <button
                 type="button"
-                onClick={() => handlePreviewPreset('rooftop')}
-                aria-label={
-                  previewingSound === 'preset:rooftop'
-                    ? 'Dừng nghe thử Rock Top Lemonade'
-                    : 'Nghe thử Rock Top Lemonade'
-                }
-                className="min-h-[38px] px-3.5 rounded-full tami-glass-subtle text-xs font-bold inline-flex items-center gap-1.5 shrink-0 hover:bg-[var(--tami-glass)]"
-              >
-                {previewingSound === 'preset:rooftop' ? (
-                  <Square className="w-3.5 h-3.5 text-red-500" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 text-[var(--tami-accent-text)]" />
-                )}
-                <span>{previewingSound === 'preset:rooftop' ? 'Dừng' : 'Nghe thử'}</span>
-              </button>
-            </div>
-
-            {/* Waiting Ringtone: Clear Morning Time */}
-            <div className="p-3.5 rounded-2xl bg-[var(--tami-canvas-elevated)] border border-emerald-500/35 flex items-center justify-between gap-2.5">
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500/80 shrink-0" />
-                  <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate">
-                    Clear Morning Time
-                  </p>
-                </div>
-                <p className="text-[11px] text-[var(--tami-text-secondary)] mt-0.5 truncate">
-                  Nhạc chuông chờ gọi đi
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => handlePreviewPreset('waiting')}
-                aria-label={
-                  previewingSound === 'preset:waiting'
-                    ? 'Dừng nghe thử Clear Morning Time'
-                    : 'Nghe thử Clear Morning Time'
-                }
-                className="min-h-[38px] px-3.5 rounded-full tami-glass-subtle text-xs font-bold inline-flex items-center gap-1.5 shrink-0 hover:bg-[var(--tami-glass)]"
-              >
-                {previewingSound === 'preset:waiting' ? (
-                  <Square className="w-3.5 h-3.5 text-red-500" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 text-emerald-400" />
-                )}
-                <span>{previewingSound === 'preset:waiting' ? 'Dừng' : 'Nghe thử'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Volume Slider, Sound ON/OFF, Vibration ON/OFF */}
-        <div className="pt-2 border-t border-[var(--tami-divider)] space-y-3.5">
-          <div>
-            <div className="flex items-center justify-between text-xs mb-1.5">
-              <label htmlFor="tami-ringtone-volume" className="font-semibold text-[var(--tami-text-primary)]">
-                Âm lượng chuông & tín hiệu cuộc gọi
-              </label>
-              <span className="font-bold text-[var(--tami-accent-text)] tabular-nums">
-                {Math.round(draftRingtoneSettings.volume * 100)}%
-              </span>
-            </div>
-            <input
-              id="tami-ringtone-volume"
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={Math.round(draftRingtoneSettings.volume * 100)}
-              onChange={(e) =>
-                setDraftRingtoneSettings((prev) => ({
-                  ...prev,
-                  volume: Number(e.target.value) / 100,
-                }))
-              }
-              className="w-full accent-[#16A34A] cursor-pointer h-2 rounded-lg"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Phát âm thanh khi có cuộc gọi đến
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)]">
-                Âm báo cuộc gọi riêng biệt hoàn toàn với âm thông báo tin nhắn.
-              </p>
-            </div>
-            <IOSToggleSwitch
-              checked={draftRingtoneSettings.incomingSoundEnabled}
-              onChange={(val) =>
-                setDraftRingtoneSettings((prev) => ({ ...prev, incomingSoundEnabled: val }))
-              }
-              ariaLabel="Bật hoặc tắt âm thanh cuộc gọi đến"
-              size="md"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Rung thiết bị khi có cuộc gọi đến
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)]">
-                Tự động dừng rung ngay khi chấp nhận, từ chối hoặc cuộc gọi kết thúc (trên thiết bị hỗ trợ).
-              </p>
-            </div>
-            <IOSToggleSwitch
-              checked={draftRingtoneSettings.vibrationEnabled}
-              onChange={(val) =>
-                setDraftRingtoneSettings((prev) => ({ ...prev, vibrationEnabled: val }))
-              }
-              ariaLabel="Bật hoặc tắt rung cuộc gọi đến"
-              size="md"
-            />
-          </div>
-
-          {/* Save & Reset Buttons */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => void handleResetRingtoneDefaults()}
-              className="min-h-[42px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-secondary)] inline-flex items-center gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Khôi phục mặc định</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleSaveRingtoneSettings()}
-              className={`min-h-[42px] px-5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
-                hasUnsavedRingtoneChanges
-                  ? 'tami-gradient text-white shadow-md hover:brightness-105'
-                  : 'tami-glass-subtle text-[var(--tami-text-primary)]'
-              }`}
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>
-                {hasUnsavedRingtoneChanges ? 'Lưu cài đặt nhạc chuông' : 'Đã lưu cài đặt'}
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Distinct 6 Call-State Audio Cues Verification */}
-        <div className="pt-3 border-t border-[var(--tami-divider)] space-y-2">
-          <p className="text-xs font-bold text-[var(--tami-text-muted)]">
-            Nghe thử các tín hiệu trạng thái cuộc gọi riêng biệt
-          </p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-            {(
-              [
-                { id: 'ringback', label: 'Nhạc chờ gọi đi' },
-                { id: 'busy', label: 'Âm báo máy bận' },
-                { id: 'rejected', label: 'Bị từ chối' },
-                { id: 'missed', label: 'Cuộc gọi nhỡ' },
-                { id: 'ended', label: 'Kết thúc cuộc gọi' },
-                { id: 'failed', label: 'Lỗi kết nối' },
-              ] as const
-            ).map((cue) => {
-              const active = previewingSound === `cue:${cue.id}`;
-              return (
-                <button
-                  key={cue.id}
-                  type="button"
-                  onClick={() => handlePreviewToneCue(cue.id)}
-                  className="min-h-[38px] px-3 rounded-2xl tami-glass-subtle hover:bg-[var(--tami-glass)] flex items-center justify-between gap-2 font-semibold text-[var(--tami-text-primary)]"
-                >
-                  <span className="truncate">{cue.label}</span>
-                  {active ? (
-                    <Square className="w-3 h-3 text-red-500 shrink-0" />
-                  ) : (
-                    <Play className="w-3 h-3 text-[var(--tami-accent-text)] shrink-0" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Background Web Push Status */}
-        <div className="pt-3 border-t border-[var(--tami-divider)] space-y-1.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-[var(--tami-text-primary)]">
-                Thông báo cuộc gọi nền (Web Push & Service Worker)
-              </p>
-              <p className="text-xs text-[var(--tami-text-muted)] mt-0.5 leading-relaxed">
-                {webPushStatus?.subscribed
-                  ? 'Thiết bị đã đăng ký nhận thông báo cuộc gọi đến khi ứng dụng chạy nền.'
-                  : webPushStatus?.limitationNote ||
-                    'Bật quyền thông báo để nhận cảnh báo cuộc gọi đến khi chuyển sang ứng dụng khác.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={isPushBusy}
-              onClick={() => void handleToggleBrowserNotifications(!webPushStatus?.subscribed)}
-              className="min-h-[40px] px-4 rounded-full tami-glass-subtle hover:bg-[var(--tami-glass)] text-xs font-bold text-[var(--tami-text-primary)] shrink-0 disabled:opacity-50"
-            >
-              {isPushBusy
-                ? 'Đang xử lý...'
-                : webPushStatus?.subscribed
-                  ? 'Hủy Push nền'
-                  : 'Kích hoạt Push'}
-            </button>
-          </div>
-        </div>
-      </GlassCard>
-
-      {/* Mục 6: Xác minh tài khoản & Doanh nghiệp (QR Tami + Kiểm duyệt) */}
-      <AccountVerificationSection />
-
-      {/* System-Wide Multi-Language Selector (9 Languages) */}
-      <GlassCard padding="md" className="space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-[var(--tami-text-primary)]">
-              {dict.settings.languageTitle}
-            </h2>
-            <p className="text-sm text-[var(--tami-text-secondary)] mt-0.5">
-              {dict.settings.languageDesc}
-            </p>
-          </div>
-          <Languages className="w-5 h-5 text-[var(--tami-accent-text)] shrink-0" />
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {SUPPORTED_LANGUAGES.map((item) => {
-            const active = language === item.code;
-            return (
-              <button
-                key={item.code}
-                type="button"
-                onClick={() => {
-                  setLanguage(item.code);
-                  pushToast(`${dict.common.languageLabel}: ${item.nativeName}`, 'success');
-                }}
-                className={`min-h-[52px] px-3.5 py-2.5 rounded-2xl text-left flex items-center justify-between gap-2 transition-all ${
-                  active
-                    ? 'bg-[var(--tami-canvas-elevated)] text-[var(--tami-text-primary)] border border-[#22C55E] ring-1 ring-[#22C55E]/35 shadow-sm'
-                    : 'tami-glass-subtle text-[var(--tami-text-secondary)] hover:text-[var(--tami-text-primary)] border border-[var(--tami-glass-border)]'
-                }`}
+                onClick={() => setPolicyModalTab('terms')}
+                className="w-full py-3 text-left flex items-center justify-between gap-3 hover:opacity-85 transition-opacity"
               >
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-[var(--tami-text-primary)] truncate">
-                    {item.nativeName}
+                  <p className="text-sm font-bold text-[var(--tami-text-primary)]">
+                    Điều khoản dịch vụ & Chính sách sử dụng
                   </p>
-                  <p className="text-[10px] text-[var(--tami-text-muted)] truncate">
-                    {item.englishName}
+                  <p className="text-[11px] text-[var(--tami-text-muted)] mt-0.5">
+                    Chương I–XII · Điều 1–39 · Phiên bản 27.0
                   </p>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
-                    active
-                      ? 'tami-gradient text-white'
-                      : 'bg-black/10 dark:bg-white/10 text-[var(--tami-text-muted)]'
-                  }`}
-                >
-                  {item.shortCode}
-                </span>
+                <ChevronRight className="w-4 h-4 text-[var(--tami-text-muted)] shrink-0" />
               </button>
-            );
-          })}
-        </div>
-      </GlassCard>
 
-      {/* Legal, Terms of Service & Privacy Policy (v27.0) */}
-      <GlassCard padding="md" className="space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-[var(--tami-text-primary)] flex items-center gap-2">
-              <FileText className="w-4 h-4 text-[var(--tami-accent-text)] shrink-0" />
-              <span>7. {dict.settings.legalSectionTitle}</span>
-            </h2>
-            <p className="text-xs text-[var(--tami-text-muted)] mt-1">
-              Phiên bản 27.0 – Official Release · Hiệu lực 05/12/2026 · Hệ sinh thái TamiOS 27.0 · TimeSO™
+              <button
+                type="button"
+                onClick={() => setPolicyModalTab('privacy')}
+                className="w-full py-3 text-left flex items-center justify-between gap-3 hover:opacity-85 transition-opacity"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[var(--tami-text-primary)]">
+                    Chính sách quyền riêng tư
+                  </p>
+                  <p className="text-[11px] text-[var(--tami-text-muted)] mt-0.5">
+                    Chương I–XIII · Điều 1–29 · Bảo mật TimeSO™
+                  </p>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[var(--tami-text-muted)] shrink-0" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[var(--tami-text-muted)] pt-2 border-t border-[var(--tami-divider)]">
+              Đơn vị phát triển: Tami Inc. · Hỗ trợ chính thức: tami.inc.os@gmail.com
             </p>
-          </div>
-          <ShieldCheck className="w-5 h-5 text-[var(--tami-accent-text)] shrink-0" />
+          </GlassCard>
         </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => setPolicyModalTab('terms')}
-            className="min-h-[56px] p-3.5 rounded-3xl tami-glass-subtle hover:bg-[var(--tami-glass)] border border-[var(--tami-glass-border)] text-left flex items-center justify-between gap-3 transition-colors"
-          >
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-[var(--tami-text-primary)]">
-                Điều khoản dịch vụ & Chính sách sử dụng
-              </p>
-              <p className="text-[11px] text-[var(--tami-text-muted)] mt-0.5">
-                Chương I–XII · Điều 1–39 · Phiên bản 27.0
-              </p>
-            </div>
-            <ChevronRight className="w-4 h-4 text-[var(--tami-text-muted)] shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPolicyModalTab('privacy')}
-            className="min-h-[56px] p-3.5 rounded-3xl tami-glass-subtle hover:bg-[var(--tami-glass)] border border-[var(--tami-glass-border)] text-left flex items-center justify-between gap-3 transition-colors"
-          >
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-[var(--tami-text-primary)]">
-                Chính sách quyền riêng tư
-              </p>
-              <p className="text-[11px] text-[var(--tami-text-muted)] mt-0.5">
-                Chương I–XIII · Điều 1–29 · Bảo mật TimeSO™
-              </p>
-            </div>
-            <ChevronRight className="w-4 h-4 text-[var(--tami-text-muted)] shrink-0" />
-          </button>
-        </div>
-
-        <p className="text-xs text-[var(--tami-text-muted)] pt-1 border-t border-[var(--tami-divider)]">
-          Đơn vị phát triển: Tami Inc. · Hỗ trợ chính thức: tami.inc.os@gmail.com
-        </p>
-      </GlassCard>
-
-      {/* Mục 8 (Cuối Cài đặt): Tài khoản và bảo mật → Vô hiệu hóa hoặc xóa tài khoản */}
-      <AccountLifecycleSection />
+      )}
 
       <PolicyModal
         open={policyModalTab !== null}

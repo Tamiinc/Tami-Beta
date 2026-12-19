@@ -8,7 +8,7 @@ import type { CallRingtonePresetId, CallRingtoneSettings } from '@/src/types/tam
 
 export const CALL_AUDIO_FILES = {
   incomingMelodic: '/assets/aistudio/rooftop_lemonade_a18152f4.mp3',
-  unavailableWaiting: '/assets/aistudio/clear_morning_chime__2__86717299.mp3',
+  unavailableWaiting: '/assets/aistudio/snaptik.vn_7701220723997592833_3395a11c.mp3',
   rooftopLemonade: '/assets/aistudio/rooftop_lemonade_a18152f4.mp3',
   clearMorningTime: '/assets/aistudio/clear_morning_chime__2__86717299.mp3',
 } as const;

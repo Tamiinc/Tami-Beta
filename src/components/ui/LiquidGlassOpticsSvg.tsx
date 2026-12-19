@@ -134,9 +134,9 @@ export function LiquidGlassOpticsSvg() {
     const sysRef = settings.system.refraction / 100;
     const dockRef = settings.dock.glassIntensity / 100;
     return {
-      card: Math.round(14 + sysRef * 28),
-      pill: Math.round(18 + dockRef * 24),
-      pillActive: Math.round(24 + dockRef * 28),
+      card: Math.round(16 + sysRef * 30),
+      pill: Math.round(28 + dockRef * 34),
+      pillActive: Math.round(38 + dockRef * 38),
     };
   }, [settings.system.refraction, settings.dock.glassIntensity]);
 

@@ -198,7 +198,10 @@ export function captureBottomDockStrip(): CapturedStrip | null {
     );
 
   let currentNode = walker.nextNode();
-  while (currentNode) {
+  let visitedNodes = 0;
+  const maxVisitedNodes = 260;
+  while (currentNode && visitedNodes < maxVisitedNodes) {
+    visitedNodes += 1;
     if (currentNode.nodeType === Node.ELEMENT_NODE) {
       const el = currentNode as HTMLElement;
       const rect = el.getBoundingClientRect();
@@ -341,9 +344,10 @@ export function requestStripCapture(cooldownMs = 32) {
 function attachGlobalCaptureWatchers() {
   if (typeof window === 'undefined') return;
 
-  const onScrollOrResize = () => requestStripCapture(32);
+  const onScrollOrResize = () => requestStripCapture(48);
   const onImmediate = () => requestStripCapture(0);
-  window.addEventListener('scroll', onScrollOrResize, { passive: true });
+  // Capture phase so scrolling inside nested containers (Chat list, Calls, Settings) updates refraction live.
+  window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
   window.addEventListener('resize', onScrollOrResize, { passive: true });
   window.addEventListener('hashchange', onImmediate);
   window.addEventListener('load', onImmediate, true);
@@ -361,7 +365,7 @@ function attachGlobalCaptureWatchers() {
       ) {
         continue;
       }
-      requestStripCapture(150);
+      requestStripCapture(280);
       break;
     }
   });
@@ -382,7 +386,7 @@ function attachGlobalCaptureWatchers() {
       window.clearTimeout(throttleTimerId);
       throttleTimerId = null;
     }
-    window.removeEventListener('scroll', onScrollOrResize);
+    window.removeEventListener('scroll', onScrollOrResize, true);
     window.removeEventListener('resize', onScrollOrResize);
     window.removeEventListener('hashchange', onImmediate);
     window.removeEventListener('load', onImmediate, true);

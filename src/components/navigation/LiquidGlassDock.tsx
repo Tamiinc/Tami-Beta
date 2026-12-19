@@ -716,6 +716,8 @@ export function LiquidGlassDock() {
               onWebGLReadyChange={setDockWebGLReady}
             />
           </div>
+          {/* Secondary frosted micro-caustic refraction coat (pure GPU CSS) */}
+          <div className="dock-glass-frost-layer" aria-hidden="true" />
 
           {/* Layer B: Integrated Optical Liquid Glass Capsule */}
           <div
