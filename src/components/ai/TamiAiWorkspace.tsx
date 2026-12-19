@@ -93,21 +93,29 @@ function formatClock(ms: number): string {
   }
 }
 
-export function TamiAiLogoImg({ className = 'w-11 h-11' }: { className?: string }) {
+export function TamiAiLogoImg({
+  className = 'w-full h-full',
+  imgClassName = 'w-[68%] h-[68%]',
+}: {
+  className?: string;
+  imgClassName?: string;
+}) {
   const [src, setSrc] = useState(TAMI_AI_LOGO_URL);
   return (
-    <img
-      src={src}
-      alt="Tami Chat"
-      referrerPolicy="no-referrer"
-      draggable={false}
-      onError={() => {
-        if (src !== '/assets/tami-logo.png') {
-          setSrc('/assets/tami-logo.png');
-        }
-      }}
-      className={`${className} object-cover select-none`}
-    />
+    <span className={`${className} flex items-center justify-center`}>
+      <img
+        src={src}
+        alt="Tami Chat"
+        referrerPolicy="no-referrer"
+        draggable={false}
+        onError={() => {
+          if (src !== '/assets/tami-logo.png') {
+            setSrc('/assets/tami-logo.png');
+          }
+        }}
+        className={`${imgClassName} object-contain select-none`}
+      />
+    </span>
   );
 }
 
@@ -358,8 +366,8 @@ export function TamiAiWorkspace({
       >
         {messages.length === 0 ? (
           <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center px-4">
-            <div className="w-20 h-20 rounded-3xl overflow-hidden border border-white/20 bg-[#0F1118] shadow-[0_12px_36px_rgba(0,0,0,0.5)] mb-4">
-              <TamiAiLogoImg className="w-full h-full" />
+            <div className="w-20 h-20 rounded-full overflow-hidden border border-white/20 bg-[#0F1118] shadow-[0_12px_36px_rgba(0,0,0,0.5)] mb-4">
+              <TamiAiLogoImg className="w-full h-full" imgClassName="w-[64%] h-[64%]" />
             </div>
             <h3 className="text-lg font-bold text-white tracking-tight">
               Tami Chat

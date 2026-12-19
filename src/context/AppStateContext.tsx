@@ -121,6 +121,7 @@ import {
   initialNotifications,
 } from '@/src/data/seedData';
 import { useLanguage } from '@/src/context/LanguageContext';
+import { TAMI_AI_THREAD_ID } from '@/src/components/ai/TamiAiWorkspace';
 import {
   clearLocalLockTombstone,
   clearSessionDeviceStateFromIdb,
@@ -1530,7 +1531,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       if (list.length > 0) {
         setConversations(list);
         setActiveConversationId((prev) =>
-          list.some((c) => c.id === prev) ? prev : list[0].id
+          prev === TAMI_AI_THREAD_ID || list.some((c) => c.id === prev) ? prev : list[0].id
         );
         for (const c of list) {
           if (c.unreadCount > 0) {
@@ -1539,7 +1540,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         setConversations([]);
-        setActiveConversationId((prev) => (prev.startsWith('dm_') ? prev : ''));
+        setActiveConversationId((prev) =>
+          prev.startsWith('dm_') || prev === TAMI_AI_THREAD_ID ? prev : ''
+        );
       }
     });
 
@@ -1810,7 +1813,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthenticated || !currentUser.id || !activeConversationId) return;
     if (
       activeConversationId.startsWith('conv-') ||
-      activeConversationId.startsWith(TAMI_CLOUD_CONVERSATION_PREFIX)
+      activeConversationId.startsWith(TAMI_CLOUD_CONVERSATION_PREFIX) ||
+      activeConversationId === TAMI_AI_THREAD_ID
     ) {
       return;
     }
@@ -1892,7 +1896,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       const now = Date.now();
       setExpiryTickMs(now);
 
-      if (!activeConversationId || activeConversationId.startsWith('conv-') || activeConversationId.startsWith(TAMI_CLOUD_CONVERSATION_PREFIX)) return;
+      if (
+        !activeConversationId ||
+        activeConversationId.startsWith('conv-') ||
+        activeConversationId.startsWith(TAMI_CLOUD_CONVERSATION_PREFIX) ||
+        activeConversationId === TAMI_AI_THREAD_ID
+      ) return;
       const list = activeMessagesMap[activeConversationId];
       if (!list || list.length === 0) return;
 
@@ -1918,6 +1927,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         activeConversationId &&
         !activeConversationId.startsWith('conv-') &&
         !activeConversationId.startsWith(TAMI_CLOUD_CONVERSATION_PREFIX) &&
+        activeConversationId !== TAMI_AI_THREAD_ID &&
         !isConversationAccessBlocked(activeConv)
       ) {
         void markConversationMessagesRead(activeConversationId, currentUser.id);
@@ -2046,7 +2056,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (!activeConversationId) return;
+    if (!activeConversationId || activeConversationId === TAMI_AI_THREAD_ID) return;
     const stillVisible = hydratedConversations.some((c) => c.id === activeConversationId);
     if (!stillVisible) {
       const nextVisible = hydratedConversations.find((c) => !c.isHidden) ?? hydratedConversations[0];
@@ -2932,6 +2942,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const handleSelectConversation = (id: string) => {
     setActiveConversationId(id);
+    if (id === TAMI_AI_THREAD_ID || id.startsWith(TAMI_CLOUD_CONVERSATION_PREFIX)) {
+      return;
+    }
     const target = conversations.find((c) => c.id === id);
     if (isConversationAccessBlocked(target)) {
       return;
